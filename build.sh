@@ -21,7 +21,6 @@ for ui in gtk qt tui; do
     ln -s gem-reverb $root/usr/bin/gem-osc
     ln -s gem-reverb $root/usr/bin/gem-oscillator
   fi
-  install -D -m 755 gem-audio $root/usr/lib/$name/gem-audio
   echo snd-aloop > $root/usr/lib/modules-load.d/$name.conf
   # keep Loopback from taking card 0 at boot
   echo 'options snd-aloop index=-2' > $root/usr/lib/modprobe.d/$name.conf
@@ -47,8 +46,7 @@ Depends: $deps
 Description: Gem Reverb Linux ($ui)
  Real-time ALSA reverb for system audio.
 EOF
-  printf '#!/bin/sh\nmodprobe snd-aloop || true\nupdate-alternatives --install /usr/bin/gem-audio gem-audio /usr/lib/%s/gem-audio 10\n' $name > $root/DEBIAN/postinst
-  printf '#!/bin/sh\n[ "$1" = upgrade ] || update-alternatives --remove gem-audio /usr/lib/%s/gem-audio\n' $name > $root/DEBIAN/prerm
-  chmod 755 $root/DEBIAN/postinst $root/DEBIAN/prerm
+  printf '#!/bin/sh\nmodprobe snd-aloop || true\n' > $root/DEBIAN/postinst
+  chmod 755 $root/DEBIAN/postinst
   dpkg-deb --build --root-owner-group $root dist/gem-reverb-linux_${VER}_${ARCH}-$ui.deb
 done

@@ -18,11 +18,10 @@ with the Default preset. Close it before opening another build, as only one can 
 The traces use braille characters on UTF-8 terminals.
 
 ### Sound routing
-Run `gem-audio off` once (not with `sudo`). Sound then goes straight to your card while Gem Reverb
-is closed, and through the reverb while it is open. Your old `~/.asoundrc` is saved as
-`~/.asoundrc.backup`. Restart programs that are playing audio after opening or closing the app.
-`gem-audio cards` lists sound cards and `gem-audio card <NAME>` picks the one used while closed.
-Several programs can play at once. Bluetooth headphones are not supported.
+Your own `~/.asoundrc` can stay plain, for example just `defaults.pcm.card 0`. Close your audio
+programs, open Gem Reverb, then start them again. While it runs, `~/.asoundrc` points to a
+temporary file that sends sound through the reverb; your file is put back when the app closes.
+A program still playing at that moment needs its playback stopped and started again.
 
 Closing the app stops the audio path.
 If the output reports "busy", another program is holding it.
