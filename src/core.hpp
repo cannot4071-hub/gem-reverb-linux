@@ -1,5 +1,8 @@
 #pragma once
 #include <alsa/asoundlib.h>
+#include <csignal>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <algorithm>
 #include <atomic>
@@ -14,6 +17,7 @@
 #include <sys/stat.h>
 #include <string>
 #include <thread>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -371,7 +375,44 @@ inline std::vector<std::string> outputs() {
   return r;
 }
 
+// Temporary ALSA route: while it exists, "default" playback goes into the loopback.
+// ALSA reads ~/.config/alsa/asoundrc after ~/.asoundrc, so it wins without touching that file.
+// It is a link to a file in the runtime directory, so after a reboot it points nowhere and does nothing.
+static char routeLink[512], routeFile[512];
+inline void unroute() {
+  if (routeLink[0]) { unlink(routeLink); unlink(routeFile); routeLink[0] = 0; }
+}
+inline void unrouteOnSignal(int sig) { unroute(); signal(sig, SIG_DFL); raise(sig); }
+inline bool route() {
+  const char *run = getenv("XDG_RUNTIME_DIR"), *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+  if (!run || !*run || !home) return false;
+  std::string dir = xdg && *xdg ? std::string(xdg) : std::string(home) + "/.config";
+  mkdir(dir.c_str(), 0700); dir += "/alsa"; mkdir(dir.c_str(), 0700);
+  std::string link = dir + "/asoundrc", file = std::string(run) + "/gem-reverb-linux.conf";
+  if (link.size() >= sizeof routeLink || file.size() >= sizeof routeFile) return false;
+  struct stat st; char to[512];
+  if (!lstat(link.c_str(), &st)) { // replace only a link we made, never the user's own file
+    ssize_t n = readlink(link.c_str(), to, sizeof to - 1);
+    if (n < 0 || std::string(to, n).find("/gem-reverb-linux.conf") == std::string::npos) return false;
+    unlink(link.c_str());
+  }
+  FILE *f = fopen(file.c_str(), "w");
+  if (!f) return false;
+  fputs("pcm.!gemloop { type dmix ipc_key 5138001\n"
+        "  slave { pcm \"hw:CARD=Loopback,DEV=0,SUBDEV=0\" format S32_LE rate 48000 channels 2\n"
+        "    period_size 512 buffer_size 2048 } }\n"
+        "pcm.!default { type plug slave.pcm \"gemloop\" }\n", f);
+  if (fclose(f) || symlink(file.c_str(), link.c_str())) { unlink(file.c_str()); return false; }
+  strcpy(routeLink, link.c_str()); strcpy(routeFile, file.c_str());
+  for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGSEGV, SIGABRT}) {
+    auto old = signal(sig, unrouteOnSignal);
+    if (old != SIG_DFL) signal(sig, old); // keep handlers the program already has
+  }
+  return true;
+}
+
 class Audio {
+  bool routed = false;
   snd_pcm_t *in = nullptr, *out = nullptr;
   std::thread th; std::atomic<bool> run{false};
   static int open(snd_pcm_t **h, const char *name, snd_pcm_stream_t s, snd_pcm_format_t fmt) {
@@ -399,10 +440,10 @@ class Audio {
       share.mirror(scope);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
-        if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; return; }
+        if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; unroute(); return; }
       }
     }
-    if (run) dead = true;
+    if (run) { dead = true; unroute(); } // never leave sound pointed at a dead app
   }
 public:
   Scope scope;
@@ -412,7 +453,7 @@ public:
   std::string start(const std::string &dev) {
     stop();
     // Both ends of a loopback cable must use one format and rate. Use hw: so that
-    // this matches the dmix in .asoundrc no matter which side opens first.
+    // this matches the temporary dmix route no matter which side opens first.
     int e = open(&in, "hw:CARD=Loopback,DEV=1,SUBDEV=0", SND_PCM_STREAM_CAPTURE, SND_PCM_FORMAT_S32_LE);
     if (e < 0) { stop(); return std::string("Loopback input: ") + snd_strerror(e); }
     e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
@@ -423,9 +464,12 @@ public:
     }
     if (e < 0) { stop(); return std::string("Output: ") + snd_strerror(e); }
     run = true; dead = false; th = std::thread(&Audio::loop, this);
+    routed = route();
+    if (!routed) { stop(); return "Cannot create the audio route (check ~/.config/alsa/asoundrc)"; }
     return "Running";
   }
   void stop() {
+    if (routed) { unroute(); routed = false; } // only remove a route this instance made
     run = false; if (th.joinable()) th.join();
     if (in) snd_pcm_close(in);
     if (out) snd_pcm_close(out);

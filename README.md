@@ -18,49 +18,15 @@ with the Default preset. Close it before opening another build, as only one can 
 The traces use braille characters on UTF-8 terminals.
 
 ### Sound routing
-The app never changes `~/.asoundrc`; you manage that file yourself.
-This app uses plain ALSA. Put this in `~/.asoundrc`
-(several programs can then play at once, all through the reverb):
+ALSA only. While the app is running, new playback on the ALSA `default` device goes through the
+reverb to your chosen **Output**. It does this with a temporary link, `~/.config/alsa/asoundrc`,
+removed when the app closes. After a crash and reboot a leftover link points nowhere and does nothing.
+`~/.asoundrc` is never edited. If you already have your own `~/.config/alsa/asoundrc`, the app leaves
+it alone and reports that it cannot route. Remove any old Loopback setup from `~/.asoundrc`,
+or sound will still go to Loopback when the app is closed.
 
-    pcm.loopmix {
-        type dmix
-        ipc_key 2048
-        slave {
-            pcm "hw:Loopback,0,0"
-            format S32_LE
-            rate 48000
-            channels 2
-            period_size 1024
-            buffer_size 4096
-        }
-    }
-
-    pcm.boost {
-        type softvol
-        slave.pcm "loopmix"
-        control {
-            name "Software Boost"
-            card 0
-        }
-        min_dB -10.0
-        max_dB 12.0
-        resolution 256
-    }
-
-    pcm.!default {
-        type plug
-        slave.pcm "boost"
-    }
-
-    ctl.!default {
-        type hw
-        card 0
-    }
-
-Restart your browser after changing this file.
-
-Closing the app stops the audio path.
-If the output reports "busy", another program is holding it.
+Programs choose their device when they open it. After opening or closing the app, restart
+playback; some browsers need a full restart.
 
 ## Presets
 Type a name and press Save. Yours are kept in `~/.config/gem-reverb-linux/presets.txt`.
