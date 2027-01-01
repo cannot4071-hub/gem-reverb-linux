@@ -32,8 +32,9 @@ inline float toVal(int i, int pos) { float t = pos / 1000.f; const Param &p = P[
 inline int toPos(int i, float v) { const Param &p = P[i];
   return (int)std::lround(1000 * (p.log ? std::log(v / p.lo) / std::log(p.hi / p.lo) : (v - p.lo) / (p.hi - p.lo))); }
 inline std::string text(int i, float v) { char b[32];
+  if (std::fabs(v) < 0.05f && i != SPEED) v = 0;
   if ((i == DAMP && v > 19900) || (i >= DRY && i <= WET && v <= -59.9f)) return "Off";
-  std::snprintf(b, sizeof b, "%.*f %s", std::fabs(v) < 10 ? 2 : 0, v, P[i].unit); return b; }
+  std::snprintf(b, sizeof b, "%.*f\xc2\xa0%s", std::fabs(v) < 10 ? 2 : 0, v, P[i].unit); return b; }
 inline float gain(float db) { return db <= -59.9f ? 0.f : std::pow(10.f, db / 20); }
 // Height (0..1 over a 60 dB range) of the response at t seconds, for the graph
 inline float shape(const float *v, float t) {
@@ -135,9 +136,11 @@ inline std::vector<std::string> outputs() {
 class Audio {
   snd_pcm_t *in = nullptr, *out = nullptr;
   std::thread th; std::atomic<bool> run{false};
-  static int open(snd_pcm_t **h, const char *name, snd_pcm_stream_t s) {
-    int e = snd_pcm_open(h, name, s, 0);
-    return e < 0 ? e : snd_pcm_set_params(*h, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 30000);
+  static int open(snd_pcm_t **h, const char *name, snd_pcm_stream_t s, snd_pcm_format_t fmt) {
+    int e = snd_pcm_open(h, name, s, SND_PCM_NONBLOCK); // a busy device must fail, not hang the window
+    if (e < 0) return e;
+    snd_pcm_nonblock(*h, 0);
+    return snd_pcm_set_params(*h, fmt, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, s == SND_PCM_STREAM_CAPTURE ? 80000 : 30000);
   }
   void loop() {
 #ifdef __SSE__
@@ -145,12 +148,13 @@ class Audio {
 #endif
     sched_param sp{}; sp.sched_priority = 10;
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); // best effort
-    Reverb rv; float buf[512], v[NP];
+    Reverb rv; float buf[512], v[NP]; int32_t raw[512];
     snd_pcm_start(in);
     while (run) {
       if (snd_pcm_wait(in, 100) == 0) continue;
-      snd_pcm_sframes_t n = snd_pcm_readi(in, buf, 256);
+      snd_pcm_sframes_t n = snd_pcm_readi(in, raw, 256);
       if (n < 0) { if (snd_pcm_recover(in, n, 1) < 0) break; snd_pcm_start(in); continue; }
+      for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
       for (int i = 0; i < NP; i++) v[i] = p[i];
       rv.process(buf, n, v, bypass);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
@@ -166,9 +170,11 @@ public:
   ~Audio() { stop(); }
   std::string start(const std::string &dev) {
     stop();
-    int e = open(&in, "plughw:CARD=Loopback,DEV=1", SND_PCM_STREAM_CAPTURE);
+    // Both ends of a loopback cable must use one format and rate. Use hw: so that
+    // this matches the dmix in .asoundrc no matter which side opens first.
+    int e = open(&in, "hw:CARD=Loopback,DEV=1,SUBDEV=0", SND_PCM_STREAM_CAPTURE, SND_PCM_FORMAT_S32_LE);
     if (e < 0) { stop(); return std::string("Loopback input: ") + snd_strerror(e); }
-    e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK);
+    e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
     if (e < 0) { stop(); return std::string("Output: ") + snd_strerror(e); }
     run = true; dead = false; th = std::thread(&Audio::loop, this);
     return "Running";

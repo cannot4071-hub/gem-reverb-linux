@@ -2,7 +2,7 @@
 #include "core.hpp"
 
 static Audio *audio;
-static GtkWidget *graph, *status, *scales[SIDE];
+static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE];
 
 static gboolean draw(GtkWidget *w, cairo_t *cr, gpointer) {
   int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w);
@@ -18,16 +18,15 @@ static gboolean draw(GtkWidget *w, cairo_t *cr, gpointer) {
 static void changed(GtkRange *r, gpointer d) {
   int i = GPOINTER_TO_INT(d);
   audio->p[i] = toVal(i, gtk_range_get_value(r));
+  gtk_label_set_text(GTK_LABEL(vals[i]), text(i, audio->p[i]).c_str());
   gtk_widget_queue_draw(graph);
-}
-static gchar *format(GtkScale *, gdouble pos, gpointer d) {
-  int i = GPOINTER_TO_INT(d); return g_strdup(text(i, toVal(i, pos)).c_str());
 }
 static void preset(GtkComboBox *c, gpointer) {
   int n = gtk_combo_box_get_active(c);
   for (int i = 0; i < SIDE; i++) {
     gtk_range_set_value(GTK_RANGE(scales[i]), toPos(i, PRESETS[n][i]));
     audio->p[i] = PRESETS[n][i];
+    gtk_label_set_text(GTK_LABEL(vals[i]), text(i, PRESETS[n][i]).c_str());
   }
 }
 static void device(GtkComboBoxText *c, gpointer) {
@@ -73,8 +72,11 @@ int main(int argc, char **argv) {
       GtkWidget *l = gtk_label_new(P[i].name), *s = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1000, 1);
       gtk_widget_set_halign(l, GTK_ALIGN_START);
       gtk_widget_set_hexpand(s, TRUE);
-      gtk_scale_set_value_pos(GTK_SCALE(s), GTK_POS_RIGHT);
-      g_signal_connect(s, "format-value", G_CALLBACK(format), GINT_TO_POINTER(i));
+      gtk_scale_set_draw_value(GTK_SCALE(s), FALSE);
+      vals[i] = gtk_label_new(text(i, PRESETS[0][i]).c_str());
+      gtk_label_set_width_chars(GTK_LABEL(vals[i]), 9);
+      gtk_label_set_xalign(GTK_LABEL(vals[i]), 1);
+      gtk_grid_attach(GTK_GRID(t), vals[i], 2, i, 1, 1);
       gtk_range_set_value(GTK_RANGE(s), toPos(i, PRESETS[0][i]));
       g_signal_connect(s, "value-changed", G_CALLBACK(changed), GINT_TO_POINTER(i));
       gtk_grid_attach(GTK_GRID(t), l, 0, i, 1, 1); gtk_grid_attach(GTK_GRID(t), s, 1, i, 1, 1);
