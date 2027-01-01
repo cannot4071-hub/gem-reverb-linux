@@ -1,9 +1,15 @@
 # Gem Reverb Linux
-Real-time reverb for system audio (ALSA), with GTK and Qt builds.
+Real-time reverb for system audio (ALSA), with GTK, Qt and terminal (TUI) builds.
 
 ## Use
 1. `sudo apt install ./gem-reverb-linux_*-gtk.deb` (or `-qt.deb`).
 2. Open the app and pick your real speakers or headphones under **Output**.
+
+### Terminal version
+`sudo apt install ./gem-reverb-linux_*-tui.deb`, then run `gem-reverb`.
+It needs at least an 80x22 terminal. Press `d` to change the output and `q` to quit.
+`w` or a click on the **WET** button switches the wet signal on and off.
+The other keys are listed at the bottom of the screen. Colours are off if `NO_COLOR` is set.
 
 This app uses plain ALSA. Put this in `~/.asoundrc`
 (several programs can then play at once, all through the reverb):
