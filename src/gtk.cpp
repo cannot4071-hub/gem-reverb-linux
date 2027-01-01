@@ -2,7 +2,8 @@
 #include "core.hpp"
 
 static Audio *audio;
-static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry;
+static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry, *osc, *traces[3];
+static ScopeClock scopeClock;
 static std::vector<Preset> list;
 
 static gboolean draw(GtkWidget *w, cairo_t *cr, gpointer) {
@@ -59,19 +60,22 @@ static void device(GtkComboBoxText *c, gpointer) {
 static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
   const char *names[3] = {"DRY", "WET", "MIX"};
   Scope &s = audio->scope;
-  int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w) / 3, N = Scope::COLS;
-  unsigned pos = s.pos;
+  bool on[3]; int shown = 0;
+  for (int t = 0; t < 3; t++) shown += on[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
+  int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w) / std::max(1, shown), N = Scope::COLS;
+  unsigned end = scopeClock.end;
   cairo_set_source_rgb(cr, 0, 0, 0); cairo_paint(cr);
   cairo_set_line_width(cr, 1);
-  for (int t = 0; t < 3; t++) {
-    double top = t * H + 2, h = H - 4, mid = top + h / 2;
+  for (int t = 0, slot = 0; t < 3; t++) {
+    if (!on[t]) continue;
+    double top = slot++ * H + 2, h = H - 4, mid = top + h / 2;
     cairo_set_source_rgb(cr, 0, 0.35, 0.15);
     for (int k = 0; k <= 4; k++) { double y = (int)(top + h * k / 4) + 0.5; cairo_move_to(cr, 0, y); cairo_line_to(cr, W, y); }
-    for (int c = 0; c < N; c++) if ((pos + c) % 25 == 0) { double x = (int)(1.0 * c * W / N) + 0.5; cairo_move_to(cr, x, top); cairo_line_to(cr, x, top + h); }
+    for (int c = 0; c < N; c++) if ((end + c) % 25 == 0) { double x = (int)(1.0 * c * W / N) + 0.5; cairo_move_to(cr, x, top); cairo_line_to(cr, x, top + h); }
     cairo_stroke(cr);
     cairo_set_source_rgb(cr, 0, 1, 0);
     for (int c = 0; c < N; c++) {
-      int i = (pos + c) % N;
+      int i = (end - N + c) % Scope::RING;
       double x = 1.0 * c * W / N, a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
       cairo_rectangle(cr, x, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a));
     }
@@ -80,9 +84,39 @@ static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
   }
   return TRUE;
 }
-static gboolean animate(gpointer w) {
-  if (gtk_widget_get_visible(GTK_WIDGET(w))) gtk_widget_queue_draw(GTK_WIDGET(w));
-  return TRUE;
+static gboolean animate(GtkWidget *w, GdkFrameClock *frames, gpointer) { // once per screen frame
+  static gint64 last = 0;
+  gint64 now = gdk_frame_clock_get_frame_time(frames);
+  if (scopeClock.advance(audio->scope.pos, (now - last) / 1e6)) gtk_widget_queue_draw(w);
+  last = now;
+  return G_SOURCE_CONTINUE;
+}
+// The oscilloscope window is only ever hidden, so its size and ticked traces are kept.
+static GtkWidget *scopeWindow() {
+  GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL), *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0),
+    *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16), *view = gtk_drawing_area_new();
+  gtk_window_set_title(GTK_WINDOW(win), "Gem Reverb Linux - Oscilloscope");
+  gtk_window_set_icon_name(GTK_WINDOW(win), "audio-card");
+  gtk_window_set_default_size(GTK_WINDOW(win), 720, 420);
+  gtk_container_set_border_width(GTK_CONTAINER(bar), 6);
+  const char *names[3] = {"DRY", "WET", "MIX"};
+  for (int t = 0; t < 3; t++) {
+    traces[t] = gtk_check_button_new_with_label(names[t]);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(traces[t]), TRUE);
+    g_signal_connect_swapped(traces[t], "toggled", G_CALLBACK(gtk_widget_queue_draw), view);
+    gtk_box_pack_start(GTK_BOX(bar), traces[t], FALSE, FALSE, 0);
+  }
+  gtk_widget_set_size_request(view, 320, 180);
+  g_signal_connect(view, "draw", G_CALLBACK(drawScope), NULL);
+  gtk_widget_add_tick_callback(view, animate, NULL, NULL);
+  gtk_box_pack_start(GTK_BOX(root), bar, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(root), view, TRUE, TRUE, 0);
+  gtk_container_add(GTK_CONTAINER(win), root);
+  gtk_widget_show_all(root);
+  // closing it just unticks "Oscilloscope" in the main window
+  g_signal_connect(win, "delete-event", G_CALLBACK(+[](GtkWidget *, GdkEvent *, gpointer) -> gboolean {
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), FALSE); return TRUE; }), NULL);
+  return win;
 }
 static gboolean watch(gpointer) {
   if (audio->dead) gtk_label_set_text(GTK_LABEL(status), "Audio stopped: reselect the output");
@@ -100,9 +134,9 @@ int main(int argc, char **argv) {
   gtk_container_add(GTK_CONTAINER(win), root);
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8),
     *byp = gtk_check_button_new_with_label("Bypass"), *frz = gtk_check_button_new_with_label("Freeze"),
-    *osc = gtk_check_button_new_with_label("Oscilloscope"),
     *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new();
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new();
+  osc = gtk_check_button_new_with_label("Oscilloscope");
   side = gtk_check_button_new_with_label("Process side signal");
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
   for (GtkWidget *w : {pre, entry, save, del}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
@@ -114,13 +148,8 @@ int main(int argc, char **argv) {
   gtk_widget_set_size_request(graph, -1, 100);
   g_signal_connect(graph, "draw", G_CALLBACK(draw), NULL);
   gtk_box_pack_start(GTK_BOX(root), graph, TRUE, TRUE, 0);
-  GtkWidget *scope = gtk_drawing_area_new();
-  gtk_widget_set_size_request(scope, -1, 240);
-  gtk_widget_set_no_show_all(scope, TRUE);
-  g_signal_connect(scope, "draw", G_CALLBACK(drawScope), NULL);
-  g_signal_connect(osc, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer w) { gtk_widget_set_visible(GTK_WIDGET(w), gtk_toggle_button_get_active(b)); }), scope);
-  gtk_box_pack_start(GTK_BOX(root), scope, TRUE, TRUE, 0);
-  g_timeout_add(33, animate, scope);
+  g_signal_connect(osc, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer w) {
+    if (gtk_toggle_button_get_active(b)) gtk_window_present(GTK_WINDOW(w)); else gtk_widget_hide(GTK_WIDGET(w)); }), scopeWindow());
   GtkWidget *grid = gtk_grid_new();
   gtk_grid_set_column_spacing(GTK_GRID(grid), 8); gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
   gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);

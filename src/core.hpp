@@ -107,18 +107,43 @@ struct Line {
     return b + 0.5f * t * (c - a + t * (2*a - 5*b + 4*c - e + t * (3*(b - c) + e - a))); }
 };
 
-// 2 s of history as min/max columns; written by the audio thread, read by the UI
+// History as min/max columns; written by the audio thread, read by the UI.
+// The ring is far longer than the 2 s on screen, so new audio never lands on columns being drawn.
 struct Scope {
-  static constexpr int COLS = 500, PER = 192; // 500 x 192 samples = 2 s at 48 kHz
-  std::atomic<float> lo[3][COLS] = {}, hi[3][COLS] = {}; // 0 dry, 1 wet, 2 mix
+  static constexpr int COLS = 500, PER = 192, RING = 4096; // shown: 500 x 192 samples = 2 s at 48 kHz
+  static constexpr int HOLD = 25; // 0.1 s of nothing at all before the scope pauses
+  std::atomic<float> lo[3][RING] = {}, hi[3][RING] = {}; // 0 dry, 1 wet, 2 mix
   std::atomic<unsigned> pos{0}; // columns written
-  float mn[3] = {}, mx[3] = {}; int count = 0;
+  float mn[3] = {}, mx[3] = {}; int count = 0, quiet = HOLD; bool heard = false;
   void add(int t, float l, float r) { mn[t] = std::min({mn[t], l, r}); mx[t] = std::max({mx[t], l, r}); }
-  void tick() {
+  void tick(bool audio) {
+    heard = heard || audio;
     if (++count < PER) return;
-    unsigned c = pos % COLS;
-    for (int t = 0; t < 3; t++) { lo[t][c] = mn[t]; hi[t][c] = mx[t]; mn[t] = mx[t] = 0; }
-    pos++; count = 0;
+    quiet = heard ? 0 : std::min(quiet + 1, HOLD);
+    if (quiet < HOLD) {
+      unsigned c = pos % RING;
+      for (int t = 0; t < 3; t++) { lo[t][c] = mn[t]; hi[t][c] = mx[t]; }
+      pos++;
+    }
+    for (int t = 0; t < 3; t++) mn[t] = mx[t] = 0;
+    count = 0; heard = false;
+  }
+};
+
+// Scroll position for the UI. Audio arrives in bursts, so move at the real 250 columns/s
+// and stay a few columns (about 24 ms) behind the newest one.
+struct ScopeClock {
+  static constexpr double RATE = 48000.0 / Scope::PER, LAG = 6, MAXLAG = 30;
+  double head = 0; unsigned end = 0; // end: one past the rightmost column to draw
+  bool advance(unsigned written, double dt) { // true if the picture moved
+    head += dt * RATE;
+    double ahead = written - head;
+    if (ahead < 0) head = written; // never run past the data (this is also the pause)
+    else if (ahead > MAXLAG) head = written - LAG; // fell behind: catch up at once
+    else head += (ahead - LAG) * std::min(1.0, dt * 4);
+    unsigned e = (unsigned)head;
+    if (e == end) return false;
+    end = e; return true;
   }
 };
 
@@ -195,7 +220,10 @@ public:
       }
       if (sc) {
         sc->add(0, g[0] * L, g[0] * R); sc->add(1, mid + side, mid - side); sc->add(2, io[2*f], io[2*f+1]);
-        sc->tick();
+        // Any non-zero input sample is audio. The reverb tail counts until it is smaller
+        // than one step of a 24-bit sound card, which is when nothing comes out any more.
+        const float step24 = 1.f / 8388608;
+        sc->tick(L != 0 || R != 0 || std::fabs(io[2*f]) >= step24 || std::fabs(io[2*f+1]) >= step24);
       }
     }
   }

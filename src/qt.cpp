@@ -17,20 +17,36 @@ struct Graph : QWidget {
 
 struct ScopeView : QWidget {
   Scope &s;
-  explicit ScopeView(Scope &sc) : s(sc) { setMinimumHeight(240); }
+  ScopeClock clock;
+  QElapsedTimer since;
+  QTimer frames;
+  bool on[3] = {true, true, true};
+  explicit ScopeView(Scope &sc) : s(sc) {
+    setMinimumSize(320, 180);
+    frames.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&frames, &QTimer::timeout, [this] {
+      if (!isVisible()) return;
+      double dt = since.nsecsElapsed() * 1e-9; since.start();
+      if (clock.advance(s.pos, dt)) update();
+    });
+    since.start();
+    frames.start(16); // about 60 frames a second
+  }
   void paintEvent(QPaintEvent *) override {
     const char *names[3] = {"DRY", "WET", "MIX"};
     QPainter q(this);
     q.fillRect(rect(), Qt::black);
-    int W = width(), H = height() / 3, N = Scope::COLS;
-    unsigned pos = s.pos;
-    for (int t = 0; t < 3; t++) {
-      int top = t * H + 2, h = H - 4, mid = top + h / 2;
+    int shown = on[0] + on[1] + on[2];
+    int W = width(), H = height() / std::max(1, shown), N = Scope::COLS;
+    unsigned end = clock.end;
+    for (int t = 0, slot = 0; t < 3; t++) {
+      if (!on[t]) continue;
+      int top = slot++ * H + 2, h = H - 4, mid = top + h / 2;
       q.setPen(QColor(0, 90, 40));
       for (int k = 0; k <= 4; k++) q.drawLine(0, top + h * k / 4, W, top + h * k / 4);
-      for (int c = 0; c < N; c++) if ((pos + c) % 25 == 0) q.drawLine(c * W / N, top, c * W / N, top + h);
+      for (int c = 0; c < N; c++) if ((end + c) % 25 == 0) q.drawLine(c * W / N, top, c * W / N, top + h);
       for (int c = 0; c < N; c++) {
-        int i = (pos + c) % N;
+        int i = (end - N + c) % Scope::RING;
         double a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
         q.fillRect(QRectF(1.0 * c * W / N, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a)), QColor(0, 255, 0));
       }
@@ -38,6 +54,33 @@ struct ScopeView : QWidget {
       q.drawText(6, top + 12, names[t]);
     }
   }
+};
+
+// The oscilloscope window is only ever hidden, so its size and ticked traces are kept.
+struct ScopeWindow : QWidget {
+  std::function<void()> closed;
+  explicit ScopeWindow(Scope &sc) {
+    setWindowTitle("Gem Reverb Linux - Oscilloscope");
+    setWindowIcon(QIcon::fromTheme("audio-card"));
+    setAttribute(Qt::WA_QuitOnClose, false); // closing the main window still quits
+    resize(720, 420);
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0); root->setSpacing(0);
+    auto *bar = new QHBoxLayout;
+    bar->setContentsMargins(6, 6, 6, 6); bar->setSpacing(16);
+    auto *view = new ScopeView(sc);
+    const char *names[3] = {"DRY", "WET", "MIX"};
+    for (int t = 0; t < 3; t++) {
+      auto *box = new QCheckBox(names[t]);
+      box->setChecked(true);
+      QObject::connect(box, &QCheckBox::toggled, [view, t](bool v) { view->on[t] = v; view->update(); });
+      bar->addWidget(box);
+    }
+    bar->addStretch();
+    root->addLayout(bar);
+    root->addWidget(view, 1);
+  }
+  void closeEvent(QCloseEvent *e) override { QWidget::closeEvent(e); if (closed) closed(); }
 };
 
 int main(int argc, char **argv) {
@@ -66,13 +109,9 @@ int main(int argc, char **argv) {
   root->addLayout(bar); root->addLayout(bar2);
   auto *graph = new Graph(a);
   root->addWidget(graph, 1);
-  auto *scope = new ScopeView(a.scope);
-  scope->hide();
-  root->addWidget(scope, 1);
-  QObject::connect(osc, &QCheckBox::toggled, scope, &QWidget::setVisible);
-  QTimer frames;
-  QObject::connect(&frames, &QTimer::timeout, [scope] { if (scope->isVisible()) scope->update(); });
-  frames.start(33);
+  ScopeWindow scopeWin(a.scope);
+  scopeWin.closed = [osc] { osc->setChecked(false); };
+  QObject::connect(osc, &QCheckBox::toggled, &scopeWin, &QWidget::setVisible);
   auto *grid = new QGridLayout;
   QSlider *sliders[SIDE];
   for (int g = 0; g < 4; g++) {
