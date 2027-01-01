@@ -400,7 +400,7 @@ inline bool route() {
   if (!f) return false;
   fputs("pcm.!gemloop { type dmix ipc_key 5138001\n"
         "  slave { pcm \"hw:CARD=Loopback,DEV=0,SUBDEV=0\" format S32_LE rate 48000 channels 2\n"
-        "    period_size 512 buffer_size 2048 } }\n"
+        "    period_size 192 buffer_size 768 } }\n"
         "pcm.!default { type plug slave.pcm \"gemloop\" }\n", f);
   if (fclose(f) || symlink(file.c_str(), link.c_str())) { unlink(file.c_str()); return false; }
   strcpy(routeLink, link.c_str()); strcpy(routeFile, file.c_str());

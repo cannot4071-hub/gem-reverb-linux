@@ -25,6 +25,9 @@ removed when the app closes. After a crash and reboot a leftover link points now
 it alone and reports that it cannot route. Remove any old Loopback setup from `~/.asoundrc`,
 or sound will still go to Loopback when the app is closed.
 
+**Do not use `~/.config/alsa/` for your own ALSA settings.** The app needs `~/.config/alsa/asoundrc`
+for its temporary route. Put your own settings in `~/.asoundrc` instead.
+
 Programs choose their device when they open it. After opening or closing the app, restart
 playback; some browsers need a full restart.
 
