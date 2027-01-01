@@ -18,10 +18,46 @@ with the Default preset. Close it before opening another build, as only one can 
 The traces use braille characters on UTF-8 terminals.
 
 ### Sound routing
-Your own `~/.asoundrc` can stay plain, for example just `defaults.pcm.card 0`. Close your audio
-programs, open Gem Reverb, then start them again. While it runs, `~/.asoundrc` points to a
-temporary file that sends sound through the reverb; your file is put back when the app closes.
-A program still playing at that moment needs its playback stopped and started again.
+The app never changes `~/.asoundrc`; you manage that file yourself.
+This app uses plain ALSA. Put this in `~/.asoundrc`
+(several programs can then play at once, all through the reverb):
+
+    pcm.loopmix {
+        type dmix
+        ipc_key 2048
+        slave {
+            pcm "hw:Loopback,0,0"
+            format S32_LE
+            rate 48000
+            channels 2
+            period_size 1024
+            buffer_size 4096
+        }
+    }
+
+    pcm.boost {
+        type softvol
+        slave.pcm "loopmix"
+        control {
+            name "Software Boost"
+            card 0
+        }
+        min_dB -10.0
+        max_dB 12.0
+        resolution 256
+    }
+
+    pcm.!default {
+        type plug
+        slave.pcm "boost"
+    }
+
+    ctl.!default {
+        type hw
+        card 0
+    }
+
+Restart your browser after changing this file.
 
 Closing the app stops the audio path.
 If the output reports "busy", another program is holding it.

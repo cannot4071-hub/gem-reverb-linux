@@ -374,52 +374,6 @@ inline std::vector<std::string> outputs() {
 class Audio {
   snd_pcm_t *in = nullptr, *out = nullptr;
   std::thread th; std::atomic<bool> run{false};
-  int guard = -1; // open for as long as sound is routed through the reverb
-  // While the reverb runs, ~/.asoundrc is a link to a temporary file that sends sound into
-  // the Loopback. A small helper puts the user's own file back when this pipe closes, which
-  // the kernel does even if the app crashes. The temporary file does not survive a reboot.
-  void route() {
-    const char *home = std::getenv("HOME"), *rt = std::getenv("XDG_RUNTIME_DIR");
-    if (guard >= 0 || !home) return;
-    std::string rc = std::string(home) + "/.asoundrc", saved = rc + ".gem-saved", conf;
-    if (rt && *rt) conf = std::string(rt) + "/gem-reverb-asoundrc";
-    else {
-      char t[] = "/tmp/gem-reverb-XXXXXX";
-      int f = mkstemp(t);
-      if (f < 0) return;
-      close(f); conf = t;
-    }
-    std::ofstream file(conf);
-    file << "pcm.gemloop {\n type dmix\n ipc_key 2050\n"
-            " slave {\n  pcm \"hw:Loopback,0,0\"\n  format S32_LE\n  rate 48000\n  channels 2\n"
-            "  period_size 512\n  buffer_size 2048\n }\n}\n"
-            "pcm.gemboost {\n type softvol\n slave.pcm \"gemloop\"\n"
-            " control {\n  name \"Software Boost\"\n  card 0\n }\n"
-            " min_dB -10.0\n max_dB 12.0\n resolution 256\n}\n"
-            "pcm.!default {\n type plug\n slave.pcm \"gemboost\"\n}\n"
-            "defaults.ctl.card 0\n";
-    file.close();
-    int fd[2];
-    if (!file || pipe2(fd, O_CLOEXEC)) return;
-    char old[512];
-    ssize_t n = readlink(rc.c_str(), old, sizeof old);
-    if (n > 0 && std::string(old, n).find("/gem-reverb-") != std::string::npos) unlink(rc.c_str()); // left over
-    else std::rename(rc.c_str(), saved.c_str()); // the user's file, if there is one
-    if (symlink(conf.c_str(), rc.c_str())) { std::rename(saved.c_str(), rc.c_str()); close(fd[0]); close(fd[1]); return; }
-    pid_t pid = fork();
-    if (!pid) {
-      setsid();
-      dup2(fd[0], 0);
-      execl("/bin/sh", "sh", "-c",
-            "trap '' HUP INT TERM; cat >/dev/null; "
-            "if [ \"$(readlink \"$1\")\" = \"$2\" ]; then rm -f \"$1\" \"$2\"; mv -f \"$3\" \"$1\" 2>/dev/null; fi",
-            "gem-restore", rc.c_str(), conf.c_str(), saved.c_str(), (char *)nullptr);
-      _exit(1);
-    }
-    close(fd[0]);
-    if (pid < 0) { close(fd[1]); unlink(rc.c_str()); std::rename(saved.c_str(), rc.c_str()); }
-    else guard = fd[1];
-  }
   static int open(snd_pcm_t **h, const char *name, snd_pcm_stream_t s, snd_pcm_format_t fmt) {
     int e = snd_pcm_open(h, name, s, SND_PCM_NONBLOCK); // a busy device must fail, not hang the window
     if (e < 0) return e;
@@ -454,7 +408,7 @@ public:
   Scope scope;
   std::atomic<float> p[NP]; std::atomic<bool> bypass{false}, freeze{false}, dead{false};
   Audio() { for (int i = 0; i < SIDE; i++) p[i] = FACTORY[0].v[i]; p[SIDE] = 0; }
-  ~Audio() { stop(); if (guard >= 0) close(guard); }
+  ~Audio() { stop(); }
   std::string start(const std::string &dev) {
     stop();
     // Both ends of a loopback cable must use one format and rate. Use hw: so that
@@ -469,7 +423,6 @@ public:
     }
     if (e < 0) { stop(); return std::string("Output: ") + snd_strerror(e); }
     run = true; dead = false; th = std::thread(&Audio::loop, this);
-    route();
     return "Running";
   }
   void stop() {
