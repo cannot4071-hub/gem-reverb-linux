@@ -58,8 +58,8 @@ Versions have four parts, `w.x.y.z`:
 |---|---|---|
 | `w` | Main | there is a major new generation of the app |
 | `x` | Stable | a new stable release adds features or improvements |
-| `y` | Beta | a new test build of upcoming work is shared |
-| `z` | Release candidate | a new near-final build is put forward for last checks |
+| `y` | Release candidate | a new near-final build is put forward for last checks |
+| `z` | Beta | a new test build of upcoming work is shared |
 
 ## Build
 Push to GitHub and download the packages from the Actions run, or run `sh build.sh`.
