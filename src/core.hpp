@@ -7,11 +7,14 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
 #include <sstream>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 enum { HCUT, LCUT, PRE, SIZE, DIFF, MOD, SPEED, SEND, DEC, DAMP, BASS, CROSS, DRY, ER, WET, SEP, DUCK, SIDE, NP };
@@ -190,6 +193,57 @@ struct Scope {
   }
 };
 
+// The scope of whichever build is running the audio, in shared memory, so that another
+// process (gem-osc) can draw it. The writer holds a file lock for as long as it is
+// publishing; the kernel drops it if the program exits or crashes.
+struct SharedScope { std::atomic<unsigned> magic; Scope scope; };
+static constexpr unsigned SHARE_MAGIC = 0x47454d31; // "GEM1"; change it if the layout changes
+
+class ScopeShare {
+  int fd = -1; SharedScope *m = nullptr; unsigned done = 0;
+  bool map(int flags, int prot) {
+    std::string name = "/gem-reverb-linux-" + std::to_string(getuid());
+    fd = shm_open(name.c_str(), flags, 0600);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = !fstat(fd, &st) && st.st_uid == getuid();
+    if (ok && (flags & O_CREAT)) ok = !ftruncate(fd, sizeof(SharedScope));
+    else if (ok) ok = st.st_size == (off_t)sizeof(SharedScope);
+    void *p = ok ? mmap(nullptr, sizeof(SharedScope), prot, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (p == MAP_FAILED) { close(fd); fd = -1; return false; }
+    m = static_cast<SharedScope *>(p);
+    return true;
+  }
+public:
+  ScopeShare() = default;
+  ScopeShare(const ScopeShare &) = delete;
+  ~ScopeShare() { if (m) munmap(m, sizeof *m); if (fd >= 0) close(fd); }
+  // Writer side. Does nothing if another process is already publishing.
+  void publish(const Scope &s) {
+    if (!map(O_RDWR | O_CREAT, PROT_READ | PROT_WRITE)) return;
+    struct flock l{}; l.l_type = F_WRLCK; l.l_whence = SEEK_SET;
+    if (fcntl(fd, F_OFD_SETLK, &l)) { munmap(m, sizeof *m); close(fd); m = nullptr; fd = -1; return; }
+    for (int t = 0; t < 3; t++) for (int c = 0; c < Scope::RING; c++) m->scope.lo[t][c] = m->scope.hi[t][c] = 0;
+    done = s.pos; m->scope.pos = done; m->magic = SHARE_MAGIC;
+  }
+  void mirror(const Scope &s) { // copy the columns written since the last call
+    if (!m) return;
+    unsigned end = s.pos;
+    for (; done != end; done++) {
+      unsigned c = done % Scope::RING;
+      for (int t = 0; t < 3; t++) { m->scope.lo[t][c] = s.lo[t][c].load(); m->scope.hi[t][c] = s.hi[t][c].load(); }
+    }
+    m->scope.pos = end;
+  }
+  // Reader side: the scope of another running instance, or nullptr if there is none.
+  const Scope *other() {
+    if (!m && !map(O_RDONLY, PROT_READ)) return nullptr;
+    struct flock l{}; l.l_type = F_RDLCK; l.l_whence = SEEK_SET;
+    if (fcntl(fd, F_OFD_GETLK, &l) || l.l_type == F_UNLCK || m->magic != SHARE_MAGIC) return nullptr;
+    return &m->scope;
+  }
+};
+
 // Scroll position for the UI. Audio arrives in bursts, so move at the real 250 columns/s
 // and stay a few columns (about 24 ms) behind the newest one.
 struct ScopeClock {
@@ -333,6 +387,7 @@ class Audio {
     sched_param sp{}; sp.sched_priority = 10;
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); // best effort
     Reverb rv; float buf[512], v[NP]; int32_t raw[512];
+    ScopeShare share; share.publish(scope); // released when this thread ends
     snd_pcm_start(in);
     while (run) {
       if (snd_pcm_wait(in, 100) == 0) continue;
@@ -341,6 +396,7 @@ class Audio {
       for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
       for (int i = 0; i < NP; i++) v[i] = p[i];
       rv.process(buf, n, v, bypass, freeze, &scope);
+      share.mirror(scope);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
         if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; return; }

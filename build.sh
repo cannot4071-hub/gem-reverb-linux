@@ -17,6 +17,10 @@ for ui in gtk qt tui; do
   root=build/$ui
   mkdir -p $root/DEBIAN $root/usr/bin $root/usr/share/applications $root/usr/lib/modules-load.d $root/usr/lib/modprobe.d build/deps-$ui/debian
   g++ $FLAGS src/$ui.cpp -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
+  if [ $ui = tui ]; then # same program; it picks the mode from the name it is run as
+    ln -s gem-reverb $root/usr/bin/gem-osc
+    ln -s gem-reverb $root/usr/bin/gem-oscillator
+  fi
   echo snd-aloop > $root/usr/lib/modules-load.d/$name.conf
   # keep Loopback from taking card 0 at boot
   echo 'options snd-aloop index=-2' > $root/usr/lib/modprobe.d/$name.conf

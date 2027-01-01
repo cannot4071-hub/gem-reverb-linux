@@ -1,5 +1,6 @@
 #include <chrono>
 #include <clocale>
+#include <langinfo.h>
 #include <unistd.h>
 #include "core.hpp" // before curses.h, whose names would clash with the standard headers
 #define NCURSES_NOMACROS
@@ -14,6 +15,7 @@ static Preset loaded = FACTORY[0]; // reset goes back to this
 static std::vector<std::string> devs;
 static std::string status = "No output device found";
 static ScopeClock scopeClock;
+static bool braille = false; // needs a UTF-8 terminal; block characters otherwise
 struct Area { int y, x, w, key; };
 enum { ACCENT = 1, LEVEL, ALERT }; // colour pairs; plain text on terminals without colour
 static Area rows[SIDE]; // slider bars, for the mouse
@@ -51,23 +53,60 @@ static void button(const char *label, bool on, int key) {
   buttons.push_back({y, x, getcurx(stdscr) - x, key});
   addstr("  ");
 }
-static void drawScope(int top, int height) {
-  const char *names[3] = {"DRY", "WET", "MIX"};
-  Scope &s = audio->scope;
-  int count = shown[0] + shown[1] + shown[2], h = std::max(1, height / std::max(1, count)), N = Scope::COLS;
-  for (int t = 0, y = top; t < 3; t++) {
-    if (!shown[t] || y + h > top + height) continue;
-    for (int x = 0; x < COLS; x++) {
-      float lo = 0, hi = 0;
-      for (int c = x * N / COLS; c <= ((x + 1) * N - 1) / COLS; c++) {
-        unsigned i = (scopeClock.end - N + c) % Scope::RING;
-        lo = std::min(lo, s.lo[t][i].load()); hi = std::max(hi, s.hi[t][i].load());
-      }
-      int a = (1 - std::min(1.f, hi)) * 0.5f * (h - 1) + 0.5f, b = (1 - std::max(-1.f, lo)) * 0.5f * (h - 1) + 0.5f;
-      attron(COLOR_PAIR(LEVEL)); mvvline(y + a, x, ACS_CKBOARD, b - a + 1); attroff(COLOR_PAIR(LEVEL));
+// Smallest and largest sample in slice x of `parts` across the 2 s on screen
+static void range(const Scope &s, int t, int x, int parts, float &lo, float &hi) {
+  int N = Scope::COLS;
+  lo = hi = 0;
+  for (int c = x * N / parts; c <= ((x + 1) * N - 1) / parts; c++) {
+    unsigned i = (scopeClock.end - N + c) % Scope::RING;
+    lo = std::min(lo, s.lo[t][i].load()); hi = std::max(hi, s.hi[t][i].load());
+  }
+  lo = std::max(-1.f, lo); hi = std::min(1.f, hi);
+}
+// Row (0 at the top) of a sample value in a trace `rows` high
+static int level(float v, int rows) { return (1 - v) * 0.5f * (rows - 1) + 0.5f; }
+// One trace, h text rows from row y. A braille character is a grid of 2 x 4 dots,
+// so this has twice the horizontal and four times the vertical detail of blocks.
+static void drawTrace(const Scope &s, int t, int y, int h) {
+  static const int DOT[2][4] = {{0x01, 0x02, 0x04, 0x40}, {0x08, 0x10, 0x20, 0x80}};
+  attron(COLOR_PAIR(LEVEL));
+  for (int x = 0; x < COLS; x++) {
+    float lo, hi;
+    if (!braille) {
+      range(s, t, x, COLS, lo, hi);
+      int a = level(hi, h);
+      mvvline(y + a, x, ACS_CKBOARD, level(lo, h) - a + 1);
+      continue;
     }
-    mvaddstr(y, 1, names[t]);
-    y += h;
+    int a[2], b[2];
+    for (int k = 0; k < 2; k++) {
+      range(s, t, 2 * x + k, 2 * COLS, lo, hi);
+      a[k] = level(hi, 4 * h); b[k] = level(lo, 4 * h);
+    }
+    for (int row = 0; row < h; row++) {
+      int bits = 0;
+      for (int k = 0; k < 2; k++)
+        for (int d = 0; d < 4; d++)
+          if (4 * row + d >= a[k] && 4 * row + d <= b[k]) bits |= DOT[k][d];
+      if (!bits) continue;
+      // U+2800 + bits, as UTF-8
+      char c[4] = {'\xE2', (char)(0xA0 | (bits >> 6)), (char)(0x80 | (bits & 63)), 0};
+      mvaddstr(y + row, x, c);
+    }
+  }
+  attroff(COLOR_PAIR(LEVEL));
+}
+// The visible traces share all of `height`: hiding one makes the others taller.
+static void drawScope(const Scope &s, int top, int height) {
+  const char *names[3] = {"DRY", "WET", "MIX"};
+  int count = shown[0] + shown[1] + shown[2];
+  for (int t = 0, slot = 0; t < 3; t++) {
+    if (!shown[t]) continue;
+    int y = top + (slot * height + count - 1) / count, h = top + ((slot + 1) * height + count - 1) / count - y;
+    slot++;
+    if (h < 1) continue;
+    drawTrace(s, t, y, h);
+    attron(A_BOLD); mvaddstr(y, 1, names[t]); attroff(A_BOLD);
   }
 }
 static void draw() {
@@ -98,7 +137,7 @@ static void draw() {
     }
   }
   int top = 17, height = LINES - 20;
-  if (showScope) drawScope(top, height);
+  if (showScope) drawScope(audio->scope, top, height);
   else {
     float v[NP]; for (int i = 0; i < NP; i++) v[i] = audio->p[i];
     float span = std::max(1.f, v[PRE] / 1000 + v[DEC]);
@@ -206,19 +245,78 @@ static bool handle(int key) { // false: quit
 }
 static void silent(const char *, int, const char *, int, const char *, ...) {} // ALSA messages would garble the screen
 
-int main() {
-  std::setlocale(LC_ALL, "");
-  snd_lib_error_set_handler(silent);
-  Audio a; audio = &a;
-  list = presets(); load(0); apply();
-  reconnect();
+static void startScreen() {
   initscr(); raw(); noecho(); keypad(stdscr, TRUE); curs_set(0); set_escdelay(25);
-  mousemask(ALL_MOUSE_EVENTS, nullptr); mouseinterval(300);
   if (has_colors() && !std::getenv("NO_COLOR")) {
     start_color();
     short bg = use_default_colors() == OK ? -1 : COLOR_BLACK; // keep the terminal's background
     init_pair(ACCENT, COLOR_CYAN, bg); init_pair(LEVEL, COLOR_GREEN, bg); init_pair(ALERT, COLOR_RED, bg);
   }
+}
+
+static void drawOsc(const Scope &s, const char *source) {
+  erase();
+  if (COLS < 52 || LINES < 8) { mvaddstr(0, 0, "Enlarge the terminal (q quits)"); return; }
+  attron(A_REVERSE | COLOR_PAIR(ACCENT));
+  mvhline(0, 0, ' ', COLS); mvaddnstr(0, 1, "Gem Reverb Linux - Oscilloscope", COLS - 2);
+  mvhline(LINES - 1, 0, ' ', COLS);
+  move(LINES - 1, 1);
+  printw("1 DRY %s  2 WET %s  3 MIX %s  d output  q quit", shown[0] ? "on" : "off", shown[1] ? "on" : "off", shown[2] ? "on" : "off");
+  attroff(A_REVERSE | COLOR_PAIR(ACCENT));
+  mvaddnstr(1, 1, source, COLS - 2);
+  if (shown[0] || shown[1] || shown[2]) drawScope(s, 2, LINES - 3);
+  else mvaddstr(LINES / 2, 1, "All traces are hidden: press 1, 2 or 3");
+}
+// gem-osc: only the oscilloscope. It draws the running Gem Reverb if there is one,
+// and otherwise runs the audio itself with the Default preset.
+static void oscilloscope(Audio &a) {
+  ScopeShare link;
+  bool own = !link.other(); // true while the audio is meant to run here
+  if (own) reconnect();
+  startScreen();
+  auto last = std::chrono::steady_clock::now();
+  for (int key = ERR;;) {
+    if (key == 'q' || key == 3) break;
+    if (key >= '1' && key <= '3') shown[key - '1'] = !shown[key - '1'];
+    bool running = own && status == "Running" && !a.dead;
+    const Scope *other = running ? nullptr : link.other();
+    if (other) own = false;
+    if (key == 'd' && !other) { // change output, or take over after the other app closed
+      if (own) devIdx++;
+      own = true; reconnect();
+    }
+    std::string source;
+    if (other) source = "Source: the running Gem Reverb";
+    else if (!own) source = "Gem Reverb closed. Press d to run the audio here";
+    else if (a.dead) source = "Audio stopped: press d to reconnect";
+    else if (status != "Running") source = status + " (press d to retry)";
+    else source = "Source: gem-osc, Default preset, output " + devs[devIdx];
+    const Scope &s = other ? *other : a.scope;
+    auto now = std::chrono::steady_clock::now();
+    scopeClock.advance(s.pos, std::chrono::duration<double>(now - last).count());
+    last = now;
+    drawOsc(s, source.c_str());
+    timeout(33);
+    key = getch();
+  }
+  endwin();
+}
+
+int main(int, char **argv) {
+  std::setlocale(LC_ALL, "");
+  braille = !std::strcmp(nl_langinfo(CODESET), "UTF-8");
+  snd_lib_error_set_handler(silent);
+  Audio a; audio = &a;
+  const char *slash = std::strrchr(argv[0], '/'), *name = slash ? slash + 1 : argv[0];
+  if (!std::strcmp(name, "gem-osc") || !std::strcmp(name, "gem-oscillator")) {
+    oscilloscope(a);
+    a.stop();
+    return 0;
+  }
+  list = presets(); load(0); apply();
+  reconnect();
+  startScreen();
+  mousemask(ALL_MOUSE_EVENTS, nullptr); mouseinterval(300);
   auto last = std::chrono::steady_clock::now();
   for (int key = ERR;;) {
     if (key == KEY_MOUSE) key = mouse();

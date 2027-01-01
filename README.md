@@ -11,6 +11,12 @@ It needs at least an 80x22 terminal. Press `d` to change the output and `q` to q
 `w` or a click on the **WET** button switches the wet signal on and off.
 The other keys are listed at the bottom of the screen. Colours are off if `NO_COLOR` is set.
 
+`gem-osc` (or `gem-oscillator`) shows only the oscilloscope. `1`, `2` and `3` hide or show
+DRY, WET and MIX, and the visible traces share the whole screen. If the GTK, Qt or TUI app
+is already running the audio, it draws that app's signal; otherwise it runs the audio itself
+with the Default preset. Close it before opening another build, as only one can use the audio.
+The traces use braille characters on UTF-8 terminals.
+
 This app uses plain ALSA. Put this in `~/.asoundrc`
 (several programs can then play at once, all through the reverb):
 
