@@ -1,0 +1,20 @@
+name: Build deb packages
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libasound2-dev libgtk-3-dev qtbase5-dev
+      - run: sh build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gem-reverb-linux-gtk
+          path: dist/*-gtk.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gem-reverb-linux-qt
+          path: dist/*-qt.deb
+          if-no-files-found: error
