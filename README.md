@@ -17,45 +17,12 @@ is already running the audio, it draws that app's signal; otherwise it runs the 
 with the Default preset. Close it before opening another build, as only one can use the audio.
 The traces use braille characters on UTF-8 terminals.
 
-This app uses plain ALSA. Put this in `~/.asoundrc`
-(several programs can then play at once, all through the reverb):
-
-    pcm.loopmix {
-        type dmix
-        ipc_key 2048
-        slave {
-            pcm "hw:Loopback,0,0"
-            format S32_LE
-            rate 48000
-            channels 2
-            period_size 1024
-            buffer_size 4096
-        }
-    }
-
-    pcm.boost {
-        type softvol
-        slave.pcm "loopmix"
-        control {
-            name "Software Boost"
-            card 0
-        }
-        min_dB -10.0
-        max_dB 12.0
-        resolution 256
-    }
-
-    pcm.!default {
-        type plug
-        slave.pcm "boost"
-    }
-
-    ctl.!default {
-        type hw
-        card 0
-    }
-
-Restart your browser after changing this file.
+### Sound routing
+Run `gem-audio off` once (not with `sudo`). Sound then goes straight to your card while Gem Reverb
+is closed, and through the reverb while it is open. Your old `~/.asoundrc` is saved as
+`~/.asoundrc.backup`. Restart programs that are playing audio after opening or closing the app.
+`gem-audio cards` lists sound cards and `gem-audio card <NAME>` picks the one used while closed.
+Several programs can play at once. Bluetooth headphones are not supported.
 
 Closing the app stops the audio path.
 If the output reports "busy", another program is holding it.

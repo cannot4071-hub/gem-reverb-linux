@@ -374,6 +374,24 @@ inline std::vector<std::string> outputs() {
 class Audio {
   snd_pcm_t *in = nullptr, *out = nullptr;
   std::thread th; std::atomic<bool> run{false};
+  int guard = -1; // open for as long as sound is routed through the reverb
+  // A helper process switches ~/.asoundrc and restores it when this pipe closes,
+  // which the kernel does even if the app crashes or its terminal is closed.
+  void route() {
+    int fd[2];
+    if (guard >= 0 || pipe2(fd, O_CLOEXEC)) return;
+    pid_t pid = fork();
+    if (!pid) {
+      setsid();
+      dup2(fd[0], 0);
+      int null = ::open("/dev/null", O_WRONLY);
+      dup2(null, 1); dup2(null, 2);
+      execlp("gem-audio", "gem-audio", "guard", (char *)nullptr);
+      _exit(1);
+    }
+    close(fd[0]);
+    if (pid < 0) close(fd[1]); else guard = fd[1];
+  }
   static int open(snd_pcm_t **h, const char *name, snd_pcm_stream_t s, snd_pcm_format_t fmt) {
     int e = snd_pcm_open(h, name, s, SND_PCM_NONBLOCK); // a busy device must fail, not hang the window
     if (e < 0) return e;
@@ -408,16 +426,21 @@ public:
   Scope scope;
   std::atomic<float> p[NP]; std::atomic<bool> bypass{false}, freeze{false}, dead{false};
   Audio() { for (int i = 0; i < SIDE; i++) p[i] = FACTORY[0].v[i]; p[SIDE] = 0; }
-  ~Audio() { stop(); }
+  ~Audio() { stop(); if (guard >= 0) close(guard); }
   std::string start(const std::string &dev) {
     stop();
     // Both ends of a loopback cable must use one format and rate. Use hw: so that
     // this matches the dmix in .asoundrc no matter which side opens first.
     int e = open(&in, "hw:CARD=Loopback,DEV=1,SUBDEV=0", SND_PCM_STREAM_CAPTURE, SND_PCM_FORMAT_S32_LE);
     if (e < 0) { stop(); return std::string("Loopback input: ") + snd_strerror(e); }
-    e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
+    // Share the card through dmix, so programs still playing directly do not make it "busy".
+    std::string shared = dev.compare(0, 7, "plughw:") ? dev : "plug:'dmix:" + dev.substr(7) + "'";
+    e = open(&out, shared.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
+    if (e < 0) { if (out) snd_pcm_close(out); out = nullptr; }
+    if (e < 0) e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
     if (e < 0) { stop(); return std::string("Output: ") + snd_strerror(e); }
     run = true; dead = false; th = std::thread(&Audio::loop, this);
+    route();
     return "Running";
   }
   void stop() {
