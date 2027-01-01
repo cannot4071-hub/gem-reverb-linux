@@ -6,27 +6,24 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
 #include <string>
 #include <thread>
 #include <vector>
 
-enum { HCUT, LCUT, PRE, SIZE, DIFF, MOD, SPEED, DEC, DAMP, BASS, CROSS, DRY, ER, WET, SEP, SIDE, NP };
+enum { HCUT, LCUT, PRE, SIZE, DIFF, MOD, SPEED, SEND, DEC, DAMP, BASS, CROSS, DRY, ER, WET, SEP, DUCK, SIDE, NP };
 struct Param { const char *name, *unit; float lo, hi; bool log; };
 static const Param P[SIDE] = {
   {"High cut","Hz",500,20000,true}, {"Low cut","Hz",20,2000,true}, {"Pre-delay","ms",0,500,false},
   {"Size","%",1,100,false}, {"Diffusion","%",0,100,false}, {"Modulation","%",0,100,false}, {"Mod speed","Hz",0.05f,5,true},
+  {"Early to tail","%",0,100,false},
   {"Decay","s",0.1f,20,true}, {"High damping","Hz",500,20000,true}, {"Bass multiply","x",0.25f,3,true}, {"Bass crossover","Hz",50,2000,true},
-  {"Dry","dB",-60,6,false}, {"Early","dB",-60,6,false}, {"Wet","dB",-60,6,false}, {"Width","%",0,200,false}};
+  {"Dry","dB",-60,6,false}, {"Early","dB",-60,6,false}, {"Wet","dB",-60,6,false}, {"Width","%",0,200,false}, {"Ducking","%",0,100,false}};
 static const char *GROUPS[4] = {"Input", "Room", "Tail", "Mix"};
-static const int GSTART[5] = {0, 3, 7, 11, 15};
-static const char *PRESET_NAMES[] = {"Default", "Small room", "Vocal plate", "Large hall", "Cathedral"};
-static const float PRESETS[5][SIDE] = {
-  {9000,150,20,50,80,20,0.8f,1.8f,6000,1.1f,300, 0,-14,-12,100},
-  {10000,180,5,15,75,10,1.0f,0.5f,7000,1.0f,300, 0,-9,-14,90},
-  {12000,220,30,35,100,30,1.2f,1.6f,9000,0.8f,400, 0,-24,-11,120},
-  {7500,100,35,80,85,25,0.6f,3.8f,5000,1.3f,350, 0,-16,-12,130},
-  {6000,80,60,100,90,30,0.4f,8.0f,4000,1.4f,400, -2,-18,-11,140}};
-
+static const int GSTART[5] = {0, 3, 8, 12, 17};
 inline float toVal(int i, int pos) { float t = pos / 1000.f; const Param &p = P[i];
   return p.log ? p.lo * std::pow(p.hi / p.lo, t) : p.lo + (p.hi - p.lo) * t; }
 inline int toPos(int i, float v) { const Param &p = P[i];
@@ -45,23 +42,80 @@ inline float shape(const float *v, float t) {
   return std::min(1.f, std::max({0.f, tail, early}));
 }
 
+struct Preset { std::string name; float v[NP]; };
+static const Preset FACTORY[] = {
+  {"Default", {9000,150,20,50,80,20,.8,20,1.8,6000,1.1,300,0,-14,-12,100,0,0}},
+  {"Small room", {10000,180,5,15,75,10,1,40,.5,7000,1,300,0,-9,-14,90,0,0}},
+  {"Drum room", {12000,100,2,22,90,8,1.2,50,.8,8000,.9,250,0,-7,-13,110,0,0}},
+  {"Studio chamber", {9500,160,12,35,95,18,.9,35,1.2,7000,1.1,350,0,-12,-13,105,0,0}},
+  {"Vocal plate", {12000,220,30,35,100,30,1.2,10,1.6,9000,.8,400,0,-24,-11,120,0,0}},
+  {"Bright plate", {18000,300,15,30,100,35,1.5,0,2.4,14000,.7,500,0,-30,-12,130,0,0}},
+  {"Ducked vocal", {10000,200,40,50,95,25,.8,15,2.8,7000,.9,350,0,-20,-9,120,60,0}},
+  {"Snare plate", {11000,250,8,25,100,15,1.4,20,1.1,9000,.8,400,0,-16,-11,110,0,0}},
+  {"Warm hall", {6000,90,28,70,90,25,.6,25,2.8,4000,1.4,350,0,-16,-12,120,0,0}},
+  {"Large hall", {7500,100,35,80,85,25,.6,25,3.8,5000,1.3,350,0,-16,-12,130,0,0}},
+  {"Cathedral", {6000,80,60,100,90,30,.4,20,8,4000,1.4,400,-2,-18,-11,140,0,0}},
+  {"Lush chorus", {9000,150,25,65,100,90,1.8,10,4.5,7000,1.1,300,-2,-24,-11,160,0,0}},
+  {"Dark ambience", {3500,60,10,45,100,40,.3,60,2,2500,1.5,300,0,-10,-14,140,0,0}},
+  {"Endless pad", {8000,200,80,100,100,70,.25,10,20,6000,1.1,300,-6,-40,-12,170,30,0}},
+  {"Movie scene", {11000,70,45,85,90,35,.5,30,5.5,6500,1.3,250,0,-15,-13,150,35,0}},
+  {"Speech clarity", {8000,300,8,20,80,8,.8,45,.6,5500,.7,400,0,-14,-20,70,20,0}},
+};
+static const int NFACTORY = sizeof FACTORY / sizeof *FACTORY;
+inline std::string presetDir() {
+  const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+  std::string base = x && *x ? x : std::string(h ? h : ".") + "/.config";
+  mkdir(base.c_str(), 0700);
+  base += "/gem-reverb-linux"; mkdir(base.c_str(), 0700);
+  return base;
+}
+// factory presets followed by the user's own: one "name<TAB>values" line each
+inline std::vector<Preset> presets() {
+  std::vector<Preset> r(FACTORY, FACTORY + NFACTORY);
+  std::ifstream f(presetDir() + "/presets.txt");
+  for (std::string line; std::getline(f, line);) {
+    auto tab = line.find('\t'); if (tab == std::string::npos || !tab) continue;
+    Preset p{line.substr(0, tab), {}}; std::istringstream s(line.substr(tab + 1));
+    int i = 0; while (i < NP && s >> p.v[i]) i++;
+    if (i < NP) continue;
+    for (i = 0; i < SIDE; i++) p.v[i] = std::max(P[i].lo, std::min(P[i].hi, p.v[i]));
+    r.push_back(p);
+  }
+  return r;
+}
+// v == nullptr deletes. Factory names are protected.
+inline bool storePreset(std::string name, const float *v) {
+  for (char &c : name) if (c == '\t' || c == '\n') c = ' ';
+  if (name.empty()) return false;
+  for (auto &p : FACTORY) if (p.name == name) return false;
+  auto all = presets(); std::string path = presetDir() + "/presets.txt", tmp = path + ".tmp";
+  std::ofstream f(tmp);
+  auto put = [&](const std::string &n, const float *x) { f << n << '\t'; for (int i = 0; i < NP; i++) f << x[i] << ' '; f << '\n'; };
+  for (size_t i = NFACTORY; i < all.size(); i++) if (all[i].name != name) put(all[i].name, all[i].v);
+  if (v) put(name, v);
+  f.close();
+  return f && !std::rename(tmp.c_str(), path.c_str());
+}
+
 struct Line {
   std::vector<float> b; unsigned w = 0, m;
   explicit Line(unsigned n = 16384) : b(n, 0.f), m(n - 1) {}
   void push(float x) { b[w++ & m] = x; }
   float at(unsigned d) const { return b[(w - d) & m]; }
-  float frac(float d) const { unsigned i = (unsigned)d; float a = at(i); return a + (d - i) * (at(i + 1) - a); }
+  float frac(float d) const { // cubic: keeps the highs while the delay is modulated
+    unsigned i = (unsigned)d; float t = d - i, a = at(i - 1), b = at(i), c = at(i + 1), e = at(i + 2);
+    return b + 0.5f * t * (c - a + t * (2*a - 5*b + 4*c - e + t * (3*(b - c) + e - a))); }
 };
 
 class Reverb {
   static constexpr float FS = 48000, TAU = 6.2831853f;
-  Line pre{65536}, ap[4], fdn[8];
-  float len[8] = {}, lo[8] = {}, hf[8] = {}, lp[2] = {}, hp[2] = {}, g[4] = {}, phase = 0;
+  Line pre{65536}, ap[6], fdn[8];
+  float len[8] = {}, lo[8] = {}, hf[8] = {}, lp[2] = {}, hp[2] = {}, g[4] = {}, phase = 0, env = 0;
   static float coef(float hz) { return 1 - std::exp(-TAU * hz / FS); }
 public:
   // io: interleaved stereo, processed in place, at most 256 frames
-  void process(float *io, int n, const float *v, bool bypass) {
-    static const int base[8] = {1559,1931,2333,2791,3209,3671,4177,4759}, apl[4] = {142,107,379,277};
+  void process(float *io, int n, const float *v, bool bypass, bool freeze = false) {
+    static const int base[8] = {1559,1931,2333,2791,3209,3671,4177,4759}, apl[6] = {142,107,379,277,89,53};
     static const float erms[8] = {4.3f,7.9f,12.7f,17.9f,23.3f,31.1f,41.9f,53.7f};
     float scale = 0.3f + v[SIZE] / 70, step[8], gl[8], gh[8];
     phase = std::fmod(phase + TAU * v[SPEED] * n / FS, TAU);
@@ -69,6 +123,7 @@ public:
       float target = base[i] * scale + v[MOD] * 0.24f * (1 + std::sin(phase + i * TAU / 8));
       if (len[i] == 0) len[i] = target;
       step[i] = std::max(-0.25f, std::min(0.25f, (target - len[i]) / n)); // glide, no clicks
+      if (freeze) step[i] = 0;
       gh[i] = std::pow(10.f, -3 * len[i] / (FS * v[DEC]));
       gl[i] = std::pow(10.f, -3 * len[i] / (FS * v[DEC] * v[BASS]));
     }
@@ -86,17 +141,19 @@ public:
       float el = 0, er = 0;
       for (int i = 0; i < 8; i++) {
         float t = pre.at(pd + (unsigned)(erms[i] * scale * FS / 1000)) * (0.6f - 0.06f * i);
-        (i & 1 ? er : el) += t;
+        el += t * 0.6f;
+        er += pre.at(pd + (unsigned)(erms[i] * 1.13f * scale * FS / 1000)) * (i & 1 ? -0.6f : 0.6f) * (0.6f - 0.06f * i);
       }
-      float d = pre.at(pd);
-      for (int i = 0; i < 4; i++) {
+      float d = pre.at(pd) + v[SEND] * 0.0015f * (el + er);
+      for (int i = 0; i < 6; i++) {
         float z = ap[i].at(apl[i]), y = d - diff * z;
         ap[i].push(y); d = z + diff * y;
       }
       float o[8], wl = 0, wr = 0;
       for (int i = 0; i < 8; i++) {
         len[i] += step[i];
-        float s = fdn[i].frac(len[i]);
+        float s = freeze ? fdn[i].at((unsigned)std::lround(len[i])) : fdn[i].frac(len[i]);
+        if (freeze) { o[i] = s; wl += (i & 1 ? -s : s); wr += (i & 2 ? -s : s); continue; }
         lo[i] += ax * (s - lo[i]);
         s = gl[i] * lo[i] + gh[i] * (s - lo[i]);
         hf[i] += ad * (s - hf[i]);
@@ -107,10 +164,14 @@ public:
       for (int h = 1; h < 8; h <<= 1) // fast Hadamard feedback matrix
         for (int i = 0; i < 8; i++)
           if (!(i & h)) { float a = o[i], b = o[i+h]; o[i] = a + b; o[i+h] = a - b; }
-      for (int i = 0; i < 8; i++) fdn[i].push(o[i] * 0.35355339f + (i % 3 ? -d : d) * 0.35f);
+      for (int i = 0; i < 8; i++) fdn[i].push(o[i] * 0.35355339f + (freeze ? 0 : (i % 3 ? -d : d) * 0.35f));
 
       for (int k = 0; k < 4; k++) g[k] += 0.002f * (want[k] - g[k]);
+      float peak = std::max(std::fabs(L), std::fabs(R));
+      env += (peak > env ? 0.01f : 0.00008f) * (peak - env);
+      float duck = 1 - v[DUCK] * 0.01f * std::min(1.f, env * 4);
       float ml = g[1] * el + g[2] * wl * 0.45f, mr = g[1] * er + g[2] * wr * 0.45f;
+      ml *= duck; mr *= duck;
       float mid = 0.5f * (ml + mr), side = 0.5f * (ml - mr) * g[3];
       float out[2] = {g[0] * L + mid + side, g[0] * R + mid - side};
       for (int c = 0; c < 2; c++) { // transparent below 0.9, soft knee above
@@ -156,7 +217,7 @@ class Audio {
       if (n < 0) { if (snd_pcm_recover(in, n, 1) < 0) break; snd_pcm_start(in); continue; }
       for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
       for (int i = 0; i < NP; i++) v[i] = p[i];
-      rv.process(buf, n, v, bypass);
+      rv.process(buf, n, v, bypass, freeze);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
         if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; return; }
@@ -165,8 +226,8 @@ class Audio {
     if (run) dead = true;
   }
 public:
-  std::atomic<float> p[NP]; std::atomic<bool> bypass{false}, dead{false};
-  Audio() { for (int i = 0; i < SIDE; i++) p[i] = PRESETS[0][i]; p[SIDE] = 0; }
+  std::atomic<float> p[NP]; std::atomic<bool> bypass{false}, freeze{false}, dead{false};
+  Audio() { for (int i = 0; i < SIDE; i++) p[i] = FACTORY[0].v[i]; p[SIDE] = 0; }
   ~Audio() { stop(); }
   std::string start(const std::string &dev) {
     stop();

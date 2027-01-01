@@ -6,8 +6,14 @@ jobs:
     container: debian:bookworm
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libasound2-dev libgtk-3-dev qtbase5-dev
+      - run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libasound2-dev libgtk-3-dev qtbase5-dev xvfb xauth imagemagick
       - run: sh build.sh
+      - run: sh tests/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/*.png
       - uses: actions/upload-artifact@v4
         with:
           name: gem-reverb-linux-gtk

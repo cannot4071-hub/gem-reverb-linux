@@ -23,13 +23,22 @@ int main(int argc, char **argv) {
   win.setWindowIcon(QIcon::fromTheme("audio-card"));
   win.resize(720, 520);
   auto *root = new QVBoxLayout(&win);
-  auto *bar = new QHBoxLayout;
+  auto *bar = new QHBoxLayout, *bar2 = new QHBoxLayout;
   auto *pre = new QComboBox, *dev = new QComboBox;
-  auto *side = new QCheckBox("Process side signal"), *byp = new QCheckBox("Bypass");
-  for (auto n : PRESET_NAMES) pre->addItem(n);
-  bar->addWidget(pre); bar->addWidget(side); bar->addWidget(byp); bar->addStretch();
-  bar->addWidget(new QLabel("Output")); bar->addWidget(dev);
-  root->addLayout(bar);
+  auto *name = new QLineEdit;
+  name->setPlaceholderText("Preset name");
+  auto *save = new QPushButton("Save"), *del = new QPushButton("Delete");
+  auto *side = new QCheckBox("Process side signal"), *byp = new QCheckBox("Bypass"), *frz = new QCheckBox("Freeze");
+  std::vector<Preset> list;
+  auto refill = [&](const QString &sel) {
+    list = presets(); pre->clear();
+    for (auto &p : list) pre->addItem(QString::fromStdString(p.name));
+    pre->setCurrentIndex(pre->findText(sel));
+  };
+  bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addStretch();
+  bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(frz); bar2->addStretch();
+  bar2->addWidget(new QLabel("Output")); bar2->addWidget(dev);
+  root->addLayout(bar); root->addLayout(bar2);
   auto *graph = new Graph(a);
   root->addWidget(graph, 1);
   auto *grid = new QGridLayout;
@@ -39,9 +48,9 @@ int main(int argc, char **argv) {
     auto *t = new QGridLayout(box);
     for (int i = GSTART[g]; i < GSTART[g+1]; i++) {
       auto *s = new QSlider(Qt::Horizontal);
-      auto *val = new QLabel(QString::fromStdString(text(i, PRESETS[0][i])));
+      auto *val = new QLabel(QString::fromStdString(text(i, FACTORY[0].v[i])));
       val->setMinimumWidth(70);
-      s->setRange(0, 1000); s->setValue(toPos(i, PRESETS[0][i]));
+      s->setRange(0, 1000); s->setValue(toPos(i, FACTORY[0].v[i]));
       QObject::connect(s, &QSlider::valueChanged, [&a, graph, val, i](int pos) {
         a.p[i] = toVal(i, pos);
         val->setText(QString::fromStdString(text(i, toVal(i, pos))));
@@ -61,14 +70,28 @@ int main(int argc, char **argv) {
   };
   QObject::connect(dev, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int) { start(); });
   QObject::connect(pre, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int n) {
-    for (int i = 0; i < SIDE; i++) { sliders[i]->setValue(toPos(i, PRESETS[n][i])); a.p[i] = PRESETS[n][i]; }
+    if (n < 0) return;
+    for (int i = 0; i < SIDE; i++) { sliders[i]->setValue(toPos(i, list[n].v[i])); a.p[i] = list[n].v[i]; }
+    side->setChecked(list[n].v[SIDE] > 0.5f);
+    name->setText(n < NFACTORY ? QString() : pre->currentText());
     graph->update();
   });
+  auto store = [&](bool remove) {
+    QString n = name->text();
+    float v[NP]; for (int i = 0; i < NP; i++) v[i] = a.p[i];
+    bool ok = storePreset(n.toStdString(), remove ? nullptr : v);
+    if (ok) refill(remove ? QString() : n);
+    status->setText(ok ? (remove ? "Preset deleted" : "Preset saved") : "Enter a name that is not a built-in preset");
+  };
+  QObject::connect(save, &QPushButton::clicked, [&] { store(false); });
+  QObject::connect(del, &QPushButton::clicked, [&] { store(true); });
+  QObject::connect(frz, &QCheckBox::toggled, [&](bool on) { a.freeze = on; });
   QObject::connect(side, &QCheckBox::toggled, [&](bool on) { a.p[SIDE] = on; graph->update(); });
   QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { a.bypass = on; });
   QTimer timer;
   QObject::connect(&timer, &QTimer::timeout, [&] { if (a.dead) status->setText("Audio stopped: reselect the output"); });
   timer.start(500);
+  refill(QString::fromStdString(FACTORY[0].name));
   start();
   win.show();
   int rc = app.exec();

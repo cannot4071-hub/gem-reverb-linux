@@ -3,10 +3,9 @@ Real-time reverb for system audio (ALSA), with GTK and Qt builds.
 
 ## Use
 1. `sudo apt install ./gem-reverb-linux_*-gtk.deb` (or `-qt.deb`).
-2. In your sound settings, send audio **to the "Loopback" device** (device 0).
-3. Open the app and pick your real speakers or headphones under **Output**.
+2. Open the app and pick your real speakers or headphones under **Output**.
 
-Without PulseAudio or PipeWire, skip step 2 and put this in `~/.asoundrc`
+This app uses plain ALSA. Put this in `~/.asoundrc`
 (several programs can then play at once, all through the reverb):
 
     pcm.loopmix {
@@ -46,8 +45,11 @@ Without PulseAudio or PipeWire, skip step 2 and put this in `~/.asoundrc`
 
 Restart your browser after changing this file.
 
-Closing the app stops the audio path, so switch your output back to the speakers.
-If the output reports "busy", another program or the sound server is holding it.
+Closing the app stops the audio path.
+If the output reports "busy", another program is holding it.
+
+## Presets
+Type a name and press Save. Yours are kept in `~/.config/gem-reverb-linux/presets.txt`.
 
 ## Build
 Push to GitHub and download the packages from the Actions run, or run `sh build.sh`.
