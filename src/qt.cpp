@@ -15,6 +15,31 @@ struct Graph : QWidget {
   }
 };
 
+struct ScopeView : QWidget {
+  Scope &s;
+  explicit ScopeView(Scope &sc) : s(sc) { setMinimumHeight(240); }
+  void paintEvent(QPaintEvent *) override {
+    const char *names[3] = {"DRY", "WET", "MIX"};
+    QPainter q(this);
+    q.fillRect(rect(), Qt::black);
+    int W = width(), H = height() / 3, N = Scope::COLS;
+    unsigned pos = s.pos;
+    for (int t = 0; t < 3; t++) {
+      int top = t * H + 2, h = H - 4, mid = top + h / 2;
+      q.setPen(QColor(0, 90, 40));
+      for (int k = 0; k <= 4; k++) q.drawLine(0, top + h * k / 4, W, top + h * k / 4);
+      for (int c = 0; c < N; c++) if ((pos + c) % 25 == 0) q.drawLine(c * W / N, top, c * W / N, top + h);
+      for (int c = 0; c < N; c++) {
+        int i = (pos + c) % N;
+        double a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
+        q.fillRect(QRectF(1.0 * c * W / N, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a)), QColor(0, 255, 0));
+      }
+      q.setPen(QColor(0, 255, 0));
+      q.drawText(6, top + 12, names[t]);
+    }
+  }
+};
+
 int main(int argc, char **argv) {
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
   QApplication app(argc, argv);
@@ -28,7 +53,7 @@ int main(int argc, char **argv) {
   auto *name = new QLineEdit;
   name->setPlaceholderText("Preset name");
   auto *save = new QPushButton("Save"), *del = new QPushButton("Delete");
-  auto *side = new QCheckBox("Process side signal"), *byp = new QCheckBox("Bypass"), *frz = new QCheckBox("Freeze");
+  auto *side = new QCheckBox("Process side signal"), *byp = new QCheckBox("Bypass"), *frz = new QCheckBox("Freeze"), *osc = new QCheckBox("Oscilloscope");
   std::vector<Preset> list;
   auto refill = [&](const QString &sel) {
     list = presets(); pre->clear();
@@ -36,11 +61,18 @@ int main(int argc, char **argv) {
     pre->setCurrentIndex(pre->findText(sel));
   };
   bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addStretch();
-  bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(frz); bar2->addStretch();
+  bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(osc); bar2->addWidget(frz); bar2->addStretch();
   bar2->addWidget(new QLabel("Output")); bar2->addWidget(dev);
   root->addLayout(bar); root->addLayout(bar2);
   auto *graph = new Graph(a);
   root->addWidget(graph, 1);
+  auto *scope = new ScopeView(a.scope);
+  scope->hide();
+  root->addWidget(scope, 1);
+  QObject::connect(osc, &QCheckBox::toggled, scope, &QWidget::setVisible);
+  QTimer frames;
+  QObject::connect(&frames, &QTimer::timeout, [scope] { if (scope->isVisible()) scope->update(); });
+  frames.start(33);
   auto *grid = new QGridLayout;
   QSlider *sliders[SIDE];
   for (int g = 0; g < 4; g++) {
@@ -94,6 +126,7 @@ int main(int argc, char **argv) {
   refill(QString::fromStdString(FACTORY[0].name));
   start();
   win.show();
+  if (qEnvironmentVariableIsSet("GEM_SCOPE")) osc->setChecked(true);
   int rc = app.exec();
   a.stop();
   return rc;

@@ -14,5 +14,11 @@ for ui in gtk qt; do
     import -window root shots/$0.png
     kill $pid' $ui
   test $(identify -format %k shots/$ui.png) -gt 8   # not a blank window
+  GEM_SCOPE=1 xvfb-run -a -s "-screen 0 900x1000x24" sh -c '
+    build/$0/usr/bin/gem-reverb-linux-$0 & pid=$!
+    sleep 4
+    kill -0 $pid || exit 1
+    import -window root shots/$0-scope.png
+    kill $pid' $ui
   echo "$ui rendered"
 done

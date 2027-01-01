@@ -56,6 +56,34 @@ static void device(GtkComboBoxText *c, gpointer) {
   if (d) gtk_label_set_text(GTK_LABEL(status), audio->start(d).c_str());
   g_free(d);
 }
+static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
+  const char *names[3] = {"DRY", "WET", "MIX"};
+  Scope &s = audio->scope;
+  int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w) / 3, N = Scope::COLS;
+  unsigned pos = s.pos;
+  cairo_set_source_rgb(cr, 0, 0, 0); cairo_paint(cr);
+  cairo_set_line_width(cr, 1);
+  for (int t = 0; t < 3; t++) {
+    double top = t * H + 2, h = H - 4, mid = top + h / 2;
+    cairo_set_source_rgb(cr, 0, 0.35, 0.15);
+    for (int k = 0; k <= 4; k++) { double y = (int)(top + h * k / 4) + 0.5; cairo_move_to(cr, 0, y); cairo_line_to(cr, W, y); }
+    for (int c = 0; c < N; c++) if ((pos + c) % 25 == 0) { double x = (int)(1.0 * c * W / N) + 0.5; cairo_move_to(cr, x, top); cairo_line_to(cr, x, top + h); }
+    cairo_stroke(cr);
+    cairo_set_source_rgb(cr, 0, 1, 0);
+    for (int c = 0; c < N; c++) {
+      int i = (pos + c) % N;
+      double x = 1.0 * c * W / N, a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
+      cairo_rectangle(cr, x, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a));
+    }
+    cairo_fill(cr);
+    cairo_move_to(cr, 6, top + 12); cairo_show_text(cr, names[t]);
+  }
+  return TRUE;
+}
+static gboolean animate(gpointer w) {
+  if (gtk_widget_get_visible(GTK_WIDGET(w))) gtk_widget_queue_draw(GTK_WIDGET(w));
+  return TRUE;
+}
 static gboolean watch(gpointer) {
   if (audio->dead) gtk_label_set_text(GTK_LABEL(status), "Audio stopped: reselect the output");
   return TRUE;
@@ -72,12 +100,13 @@ int main(int argc, char **argv) {
   gtk_container_add(GTK_CONTAINER(win), root);
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8),
     *byp = gtk_check_button_new_with_label("Bypass"), *frz = gtk_check_button_new_with_label("Freeze"),
+    *osc = gtk_check_button_new_with_label("Oscilloscope"),
     *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new();
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new();
   side = gtk_check_button_new_with_label("Process side signal");
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
   for (GtkWidget *w : {pre, entry, save, del}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
-  for (GtkWidget *w : {side, byp, frz}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
+  for (GtkWidget *w : {side, byp, osc, frz}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), dev, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), gtk_label_new("Output"), FALSE, FALSE, 0);
   for (GtkWidget *w : {bar, bar2}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
@@ -85,6 +114,13 @@ int main(int argc, char **argv) {
   gtk_widget_set_size_request(graph, -1, 100);
   g_signal_connect(graph, "draw", G_CALLBACK(draw), NULL);
   gtk_box_pack_start(GTK_BOX(root), graph, TRUE, TRUE, 0);
+  GtkWidget *scope = gtk_drawing_area_new();
+  gtk_widget_set_size_request(scope, -1, 240);
+  gtk_widget_set_no_show_all(scope, TRUE);
+  g_signal_connect(scope, "draw", G_CALLBACK(drawScope), NULL);
+  g_signal_connect(osc, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer w) { gtk_widget_set_visible(GTK_WIDGET(w), gtk_toggle_button_get_active(b)); }), scope);
+  gtk_box_pack_start(GTK_BOX(root), scope, TRUE, TRUE, 0);
+  g_timeout_add(33, animate, scope);
   GtkWidget *grid = gtk_grid_new();
   gtk_grid_set_column_spacing(GTK_GRID(grid), 8); gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
   gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
@@ -125,6 +161,7 @@ int main(int argc, char **argv) {
   gtk_combo_box_set_active(GTK_COMBO_BOX(dev), 0);
   g_timeout_add(500, watch, NULL);
   gtk_widget_show_all(win);
+  if (g_getenv("GEM_SCOPE")) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), TRUE);
   gtk_main();
   a.stop();
 }

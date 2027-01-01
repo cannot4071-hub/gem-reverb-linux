@@ -107,6 +107,21 @@ struct Line {
     return b + 0.5f * t * (c - a + t * (2*a - 5*b + 4*c - e + t * (3*(b - c) + e - a))); }
 };
 
+// 2 s of history as min/max columns; written by the audio thread, read by the UI
+struct Scope {
+  static constexpr int COLS = 500, PER = 192; // 500 x 192 samples = 2 s at 48 kHz
+  std::atomic<float> lo[3][COLS] = {}, hi[3][COLS] = {}; // 0 dry, 1 wet, 2 mix
+  std::atomic<unsigned> pos{0}; // columns written
+  float mn[3] = {}, mx[3] = {}; int count = 0;
+  void add(int t, float l, float r) { mn[t] = std::min({mn[t], l, r}); mx[t] = std::max({mx[t], l, r}); }
+  void tick() {
+    if (++count < PER) return;
+    unsigned c = pos % COLS;
+    for (int t = 0; t < 3; t++) { lo[t][c] = mn[t]; hi[t][c] = mx[t]; mn[t] = mx[t] = 0; }
+    pos++; count = 0;
+  }
+};
+
 class Reverb {
   static constexpr float FS = 48000, TAU = 6.2831853f;
   Line pre{65536}, ap[6], fdn[8];
@@ -114,7 +129,7 @@ class Reverb {
   static float coef(float hz) { return 1 - std::exp(-TAU * hz / FS); }
 public:
   // io: interleaved stereo, processed in place, at most 256 frames
-  void process(float *io, int n, const float *v, bool bypass, bool freeze = false) {
+  void process(float *io, int n, const float *v, bool bypass, bool freeze = false, Scope *sc = nullptr) {
     static const int base[8] = {1559,1931,2333,2791,3209,3671,4177,4759}, apl[6] = {142,107,379,277,89,53};
     static const float erms[8] = {4.3f,7.9f,12.7f,17.9f,23.3f,31.1f,41.9f,53.7f};
     float scale = 0.3f + v[SIZE] / 70, step[8], gl[8], gh[8];
@@ -178,6 +193,10 @@ public:
         float a = std::fabs(out[c]);
         io[2*f+c] = a <= 0.9f ? out[c] : std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) * 10), out[c]);
       }
+      if (sc) {
+        sc->add(0, g[0] * L, g[0] * R); sc->add(1, mid + side, mid - side); sc->add(2, io[2*f], io[2*f+1]);
+        sc->tick();
+      }
     }
   }
 };
@@ -217,7 +236,7 @@ class Audio {
       if (n < 0) { if (snd_pcm_recover(in, n, 1) < 0) break; snd_pcm_start(in); continue; }
       for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
       for (int i = 0; i < NP; i++) v[i] = p[i];
-      rv.process(buf, n, v, bypass, freeze);
+      rv.process(buf, n, v, bypass, freeze, &scope);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
         if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; return; }
@@ -226,6 +245,7 @@ class Audio {
     if (run) dead = true;
   }
 public:
+  Scope scope;
   std::atomic<float> p[NP]; std::atomic<bool> bypass{false}, freeze{false}, dead{false};
   Audio() { for (int i = 0; i < SIDE; i++) p[i] = FACTORY[0].v[i]; p[SIDE] = 0; }
   ~Audio() { stop(); }

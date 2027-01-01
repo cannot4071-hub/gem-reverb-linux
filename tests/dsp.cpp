@@ -14,6 +14,11 @@ int main() {
     for (int b = 0; b < 400; b++) { for (float &s : buf) s = 0; rv.process(buf, 256, p.v, false, true); for (float s : buf) assert(std::isfinite(s)); }
     std::printf("ok %s\n", p.name.c_str());
   }
+  { Reverb rv; Scope sc; float buf[512];
+    for (int b = 0; b < 400; b++) { for (float &s : buf) s = 0.5f; rv.process(buf, 256, FACTORY[0].v, false, false, &sc); }
+    assert(sc.pos == 400 * 256 / Scope::PER);
+    for (int t = 0; t < 3; t++) assert(sc.hi[t][(sc.pos - 1) % Scope::COLS] != 0 || sc.lo[t][(sc.pos - 1) % Scope::COLS] != 0 || t == 1);
+    std::puts("scope ok"); }
   assert(storePreset("mine", FACTORY[3].v) && presets().size() == NFACTORY + 1u);
   assert(presets().back().v[DEC] == FACTORY[3].v[DEC]);
   assert(!storePreset("Default", FACTORY[0].v));
