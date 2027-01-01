@@ -396,7 +396,7 @@ class Audio {
     int e = snd_pcm_open(h, name, s, SND_PCM_NONBLOCK); // a busy device must fail, not hang the window
     if (e < 0) return e;
     snd_pcm_nonblock(*h, 0);
-    return snd_pcm_set_params(*h, fmt, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, s == SND_PCM_STREAM_CAPTURE ? 80000 : 30000);
+    return snd_pcm_set_params(*h, fmt, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 20000);
   }
   void loop() {
 #ifdef __SSE__
@@ -434,7 +434,9 @@ public:
     int e = open(&in, "hw:CARD=Loopback,DEV=1,SUBDEV=0", SND_PCM_STREAM_CAPTURE, SND_PCM_FORMAT_S32_LE);
     if (e < 0) { stop(); return std::string("Loopback input: ") + snd_strerror(e); }
     // Share the card through dmix, so programs still playing directly do not make it "busy".
-    std::string shared = dev.compare(0, 7, "plughw:") ? dev : "plug:'dmix:" + dev.substr(7) + "'";
+    std::string shared = dev; // plughw:CARD=name,DEV=0 becomes gem-audio's plug:gemout_name
+    auto comma = dev.find(",DEV=0");
+    if (!dev.compare(0, 12, "plughw:CARD=") && comma != std::string::npos) shared = "plug:gemout_" + dev.substr(12, comma - 12);
     e = open(&out, shared.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
     if (e < 0) { if (out) snd_pcm_close(out); out = nullptr; }
     if (e < 0) e = open(&out, dev.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_FLOAT_LE);
