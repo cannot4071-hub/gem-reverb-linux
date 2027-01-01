@@ -5,6 +5,7 @@ static Audio *audio;
 static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry, *osc, *traces[3];
 static ScopeClock scopeClock;
 static std::vector<Preset> list;
+static Preset loaded = FACTORY[0]; // double-click goes back to this
 
 static gboolean draw(GtkWidget *w, cairo_t *cr, gpointer) {
   int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w);
@@ -23,9 +24,23 @@ static void changed(GtkRange *r, gpointer d) {
   gtk_label_set_text(GTK_LABEL(vals[i]), text(i, audio->p[i]).c_str());
   gtk_widget_queue_draw(graph);
 }
+static gboolean press(GtkWidget *w, GdkEventButton *e, gpointer) {
+  if (e->button == 1 && e->type == GDK_2BUTTON_PRESS) g_object_set_data(G_OBJECT(w), "reset", w);
+  return FALSE;
+}
+static gboolean release(GtkWidget *w, GdkEventButton *, gpointer d) { // on release, so no drag can undo it
+  if (!g_object_steal_data(G_OBJECT(w), "reset")) return FALSE;
+  int i = GPOINTER_TO_INT(d);
+  gtk_range_set_value(GTK_RANGE(w), toPos(i, loaded.v[i]));
+  audio->p[i] = loaded.v[i]; // exact value, not the slider step
+  gtk_label_set_text(GTK_LABEL(vals[i]), text(i, loaded.v[i]).c_str());
+  gtk_widget_queue_draw(graph);
+  return FALSE;
+}
 static void preset(GtkComboBox *c, gpointer) {
   int n = gtk_combo_box_get_active(c);
   if (n < 0) return;
+  loaded = list[n];
   for (int i = 0; i < SIDE; i++) {
     gtk_range_set_value(GTK_RANGE(scales[i]), toPos(i, list[n].v[i]));
     audio->p[i] = list[n].v[i];
@@ -51,6 +66,30 @@ static void store(GtkButton *, gpointer del) {
   bool ok = storePreset(name, del ? nullptr : v);
   if (ok) refill(del ? "" : name);
   gtk_label_set_text(GTK_LABEL(status), ok ? (del ? "Preset deleted" : "Preset saved") : "Enter a name that is not a built-in preset");
+}
+static void transfer(GtkButton *b, gpointer out) {
+  GtkFileChooserNative *d = gtk_file_chooser_native_new(out ? "Export presets" : "Import presets",
+    GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(b))), out ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
+  GtkFileFilter *json = gtk_file_filter_new();
+  gtk_file_filter_set_name(json, "JSON"); gtk_file_filter_add_pattern(json, "*.json");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(d), json);
+  if (out) {
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(d), "presets.json");
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(d), TRUE);
+  }
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
+    gchar *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+    std::string msg;
+    if (out) msg = exportPresets(path) ? "Presets exported" : "Export failed: save a preset first and check the folder";
+    else {
+      int n = importPresets(path);
+      if (n > 0) refill(""); // knobs stay as they are
+      msg = n < 0 ? "Not a valid preset file" : "Imported presets: " + std::to_string(n);
+    }
+    gtk_label_set_text(GTK_LABEL(status), msg.c_str());
+    g_free(path);
+  }
+  g_object_unref(d);
 }
 static void device(GtkComboBoxText *c, gpointer) {
   gchar *d = gtk_combo_box_text_get_active_text(c);
@@ -134,12 +173,13 @@ int main(int argc, char **argv) {
   gtk_container_add(GTK_CONTAINER(win), root);
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8),
     *byp = gtk_check_button_new_with_label("Bypass"), *frz = gtk_check_button_new_with_label("Freeze"),
-    *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new();
+    *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new(),
+    *imp = gtk_button_new_with_label("Import"), *exp = gtk_button_new_with_label("Export");
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new();
   osc = gtk_check_button_new_with_label("Oscilloscope");
   side = gtk_check_button_new_with_label("Process side signal");
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
-  for (GtkWidget *w : {pre, entry, save, del}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
+  for (GtkWidget *w : {pre, entry, save, del, imp, exp}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
   for (GtkWidget *w : {side, byp, osc, frz}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), dev, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), gtk_label_new("Output"), FALSE, FALSE, 0);
@@ -167,6 +207,8 @@ int main(int argc, char **argv) {
       gtk_label_set_xalign(GTK_LABEL(vals[i]), 1);
       gtk_grid_attach(GTK_GRID(t), vals[i], 2, i, 1, 1);
       gtk_range_set_value(GTK_RANGE(s), toPos(i, FACTORY[0].v[i]));
+      g_signal_connect(s, "button-press-event", G_CALLBACK(press), NULL);
+      g_signal_connect(s, "button-release-event", G_CALLBACK(release), GINT_TO_POINTER(i));
       g_signal_connect(s, "value-changed", G_CALLBACK(changed), GINT_TO_POINTER(i));
       gtk_grid_attach(GTK_GRID(t), l, 0, i, 1, 1); gtk_grid_attach(GTK_GRID(t), s, 1, i, 1, 1);
       scales[i] = s;
@@ -185,6 +227,8 @@ int main(int argc, char **argv) {
   g_signal_connect(win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
   g_signal_connect(save, "clicked", G_CALLBACK(store), NULL);
   g_signal_connect(del, "clicked", G_CALLBACK(store), GINT_TO_POINTER(1));
+  g_signal_connect(imp, "clicked", G_CALLBACK(transfer), NULL);
+  g_signal_connect(exp, "clicked", G_CALLBACK(transfer), GINT_TO_POINTER(1));
   g_signal_connect(frz, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->freeze = gtk_toggle_button_get_active(b); }), NULL);
   refill(FACTORY[0].name);
   gtk_combo_box_set_active(GTK_COMBO_BOX(dev), 0);

@@ -56,6 +56,12 @@ struct ScopeView : QWidget {
   }
 };
 
+struct Knob : QSlider {
+  std::function<void()> reset;
+  Knob() : QSlider(Qt::Horizontal) {}
+  void mouseDoubleClickEvent(QMouseEvent *e) override { if (e->button() == Qt::LeftButton) reset(); }
+};
+
 // The oscilloscope window is only ever hidden, so its size and ticked traces are kept.
 struct ScopeWindow : QWidget {
   std::function<void()> closed;
@@ -96,14 +102,16 @@ int main(int argc, char **argv) {
   auto *name = new QLineEdit;
   name->setPlaceholderText("Preset name");
   auto *save = new QPushButton("Save"), *del = new QPushButton("Delete");
+  auto *imp = new QPushButton("Import"), *exp = new QPushButton("Export");
   auto *side = new QCheckBox("Process side signal"), *byp = new QCheckBox("Bypass"), *frz = new QCheckBox("Freeze"), *osc = new QCheckBox("Oscilloscope");
   std::vector<Preset> list;
+  Preset loaded = FACTORY[0]; // double-click goes back to this
   auto refill = [&](const QString &sel) {
     list = presets(); pre->clear();
     for (auto &p : list) pre->addItem(QString::fromStdString(p.name));
     pre->setCurrentIndex(pre->findText(sel));
   };
-  bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addStretch();
+  bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addWidget(imp); bar->addWidget(exp); bar->addStretch();
   bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(osc); bar2->addWidget(frz); bar2->addStretch();
   bar2->addWidget(new QLabel("Output")); bar2->addWidget(dev);
   root->addLayout(bar); root->addLayout(bar2);
@@ -118,7 +126,7 @@ int main(int argc, char **argv) {
     auto *box = new QGroupBox(GROUPS[g]);
     auto *t = new QGridLayout(box);
     for (int i = GSTART[g]; i < GSTART[g+1]; i++) {
-      auto *s = new QSlider(Qt::Horizontal);
+      auto *s = new Knob;
       auto *val = new QLabel(QString::fromStdString(text(i, FACTORY[0].v[i])));
       val->setMinimumWidth(70);
       s->setRange(0, 1000); s->setValue(toPos(i, FACTORY[0].v[i]));
@@ -127,6 +135,12 @@ int main(int argc, char **argv) {
         val->setText(QString::fromStdString(text(i, toVal(i, pos))));
         graph->update();
       });
+      s->reset = [&a, &loaded, graph, s, val, i] {
+        s->setValue(toPos(i, loaded.v[i]));
+        a.p[i] = loaded.v[i]; // exact value, not the slider step
+        val->setText(QString::fromStdString(text(i, loaded.v[i])));
+        graph->update();
+      };
       t->addWidget(new QLabel(P[i].name), i, 0); t->addWidget(s, i, 1); t->addWidget(val, i, 2);
       sliders[i] = s;
     }
@@ -142,6 +156,7 @@ int main(int argc, char **argv) {
   QObject::connect(dev, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int) { start(); });
   QObject::connect(pre, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int n) {
     if (n < 0) return;
+    loaded = list[n];
     for (int i = 0; i < SIDE; i++) { sliders[i]->setValue(toPos(i, list[n].v[i])); a.p[i] = list[n].v[i]; }
     side->setChecked(list[n].v[SIDE] > 0.5f);
     name->setText(n < NFACTORY ? QString() : pre->currentText());
@@ -156,6 +171,17 @@ int main(int argc, char **argv) {
   };
   QObject::connect(save, &QPushButton::clicked, [&] { store(false); });
   QObject::connect(del, &QPushButton::clicked, [&] { store(true); });
+  QObject::connect(imp, &QPushButton::clicked, [&] {
+    QString path = QFileDialog::getOpenFileName(&win, "Import presets", QString(), "JSON (*.json)");
+    if (path.isEmpty()) return;
+    int n = importPresets(path.toStdString());
+    if (n > 0) refill(QString()); // knobs stay as they are
+    status->setText(n < 0 ? QString("Not a valid preset file") : QString("Imported presets: %1").arg(n));
+  });
+  QObject::connect(exp, &QPushButton::clicked, [&] {
+    QString path = QFileDialog::getSaveFileName(&win, "Export presets", "presets.json", "JSON (*.json)");
+    if (!path.isEmpty()) status->setText(exportPresets(path.toStdString()) ? "Presets exported" : "Export failed: save a preset first and check the folder");
+  });
   QObject::connect(frz, &QCheckBox::toggled, [&](bool on) { a.freeze = on; });
   QObject::connect(side, &QCheckBox::toggled, [&](bool on) { a.p[SIDE] = on; graph->update(); });
   QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { a.bypass = on; });

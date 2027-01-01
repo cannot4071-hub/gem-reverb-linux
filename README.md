@@ -50,6 +50,8 @@ If the output reports "busy", another program is holding it.
 
 ## Presets
 Type a name and press Save. Yours are kept in `~/.config/gem-reverb-linux/presets.txt`.
+**Export** writes all of yours to a `.json` file; **Import** adds them back, replacing same names.
+Double-click a slider to return it to the loaded preset's value.
 
 ## Version numbers
 Versions have four parts, `w.x.y.z`:

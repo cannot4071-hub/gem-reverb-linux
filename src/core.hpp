@@ -97,6 +97,66 @@ inline bool storePreset(std::string name, const float *v) {
   return f && !std::rename(tmp.c_str(), path.c_str());
 }
 
+// JSON presets: [{"name": "...", "High cut": 9000, ..., "Side": 0}, ...]
+inline bool exportPresets(const std::string &path) { // the user's own presets
+  auto all = presets(); if (all.size() == NFACTORY) return false;
+  std::ofstream f(path); f << '[';
+  for (size_t n = NFACTORY; n < all.size(); n++) {
+    f << (n > NFACTORY ? ",\n" : "\n") << " {\"name\": \"";
+    for (char c : all[n].name) { if (c == '"' || c == '\\') f << '\\'; f << ((unsigned char)c < 32 ? ' ' : c); }
+    f << '"';
+    for (int i = 0; i < NP; i++) f << ", \"" << (i < SIDE ? P[i].name : "Side") << "\": " << all[n].v[i];
+    f << '}';
+  }
+  f << "\n]\n"; f.close(); return (bool)f;
+}
+inline bool jsonEat(std::istream &s, char c) { if ((s >> std::ws).peek() != c) return false; s.get(); return true; }
+inline bool jsonString(std::istream &s, std::string &out) {
+  if (!jsonEat(s, '"')) return false;
+  out.clear(); unsigned hi = 0;
+  for (char c; s.get(c);) {
+    if (c == '"') return true;
+    if (c != '\\') { out += c; continue; }
+    if (!s.get(c)) break;
+    if (c != 'u') { out += std::strchr("bfnrt", c) ? ' ' : c; continue; }
+    char h[5] = {}; s.read(h, 4); unsigned u = std::strtoul(h, nullptr, 16);
+    if (u >= 0xD800 && u < 0xDC00) { hi = u; continue; } // surrogate pair
+    if (u >= 0xDC00 && u < 0xE000) u = 0x10000 + ((hi - 0xD800) << 10) + (u - 0xDC00);
+    if (u < 0x80) { out += u < 32 ? ' ' : (char)u; continue; }
+    int n = u < 0x800 ? 1 : u < 0x10000 ? 2 : 3; // UTF-8
+    out += (char)((0xF00 >> (n + 1)) | (u >> 6 * n));
+    while (n--) out += (char)(0x80 | ((u >> 6 * n) & 63));
+  }
+  return false;
+}
+// Returns the number of presets stored (same names are replaced), or -1 for a bad file.
+inline int importPresets(const std::string &path) {
+  std::ifstream s(path); std::vector<Preset> r;
+  if (!jsonEat(s, '[')) return -1;
+  if (!jsonEat(s, ']')) {
+    do {
+      if (!jsonEat(s, '{')) return -1;
+      Preset p = FACTORY[0]; p.name.clear(); // missing values come from Default
+      do {
+        std::string key, str; float x;
+        if (!jsonString(s, key) || !jsonEat(s, ':')) return -1;
+        if ((s >> std::ws).peek() == '"') {
+          if (!jsonString(s, str)) return -1;
+          if (key == "name") p.name = str;
+        } else {
+          if (!(s >> x)) return -1;
+          for (int i = 0; i < NP; i++) if (key == (i < SIDE ? P[i].name : "Side")) p.v[i] = x;
+        }
+      } while (jsonEat(s, ','));
+      if (!jsonEat(s, '}')) return -1;
+      r.push_back(p);
+    } while (jsonEat(s, ','));
+    if (!jsonEat(s, ']')) return -1;
+  }
+  int n = 0; for (auto &p : r) n += storePreset(p.name, p.v);
+  return n;
+}
+
 struct Line {
   std::vector<float> b; unsigned w = 0, m;
   explicit Line(unsigned n = 16384) : b(n, 0.f), m(n - 1) {}
@@ -150,7 +210,17 @@ struct ScopeClock {
 class Reverb {
   static constexpr float FS = 48000, TAU = 6.2831853f;
   Line pre{65536}, ap[6], fdn[8];
-  float len[8] = {}, lo[8] = {}, hf[8] = {}, lp[2] = {}, hp[2] = {}, g[4] = {}, phase = 0, env = 0;
+  float len[8] = {}, lo[8] = {}, hf[8] = {}, lp[2] = {}, hp[2] = {}, g[4] = {}, phase = 0, env = 0, lim = 1, fade = 1;
+  struct Taps { unsigned pd, l[8], r[8]; } from = {}, to = {};
+  float early(const Taps &t, float &el, float &er) const { // returns the pre-delayed input
+    el = er = 0;
+    for (int i = 0; i < 8; i++) {
+      float a = 0.6f - 0.06f * i;
+      el += pre.at(t.l[i]) * a * 0.6f;
+      er += pre.at(t.r[i]) * (i & 1 ? -a : a) * 0.6f;
+    }
+    return pre.at(t.pd);
+  }
   static float coef(float hz) { return 1 - std::exp(-TAU * hz / FS); }
 public:
   // io: interleaved stereo, processed in place, at most 256 frames
@@ -170,7 +240,13 @@ public:
     float ahc = coef(v[HCUT]), alc = coef(v[LCUT]), ax = coef(v[CROSS]);
     float ad = v[DAMP] > 19900 ? 1 : coef(v[DAMP]), diff = 0.0075f * v[DIFF];
     float want[4] = {bypass ? 1 : gain(v[DRY]), bypass ? 0 : gain(v[ER]), bypass ? 0 : gain(v[WET]), v[SEP] / 100};
-    unsigned pd = (unsigned)(v[PRE] * FS / 1000) + 1;
+    Taps t; t.pd = (unsigned)(v[PRE] * FS / 1000) + 1;
+    for (int i = 0; i < 8; i++) {
+      t.l[i] = t.pd + (unsigned)(erms[i] * scale * FS / 1000);
+      t.r[i] = t.pd + (unsigned)(erms[i] * 1.13f * scale * FS / 1000);
+    }
+    if (!to.pd) to = t;
+    else if (fade >= 1 && std::memcmp(&t, &to, sizeof t)) { from = to; to = t; fade = 0; } // crossfade, no clicks
 
     for (int f = 0; f < n; f++) {
       float L = io[2*f], R = io[2*f+1];
@@ -178,13 +254,13 @@ public:
       for (float &s : lp) { s += ahc * (x - s); x = s; }
       for (float &s : hp) { s += alc * (x - s); x -= s; }
       pre.push(x);
-      float el = 0, er = 0;
-      for (int i = 0; i < 8; i++) {
-        float t = pre.at(pd + (unsigned)(erms[i] * scale * FS / 1000)) * (0.6f - 0.06f * i);
-        el += t * 0.6f;
-        er += pre.at(pd + (unsigned)(erms[i] * 1.13f * scale * FS / 1000)) * (i & 1 ? -0.6f : 0.6f) * (0.6f - 0.06f * i);
+      float el, er, d = early(to, el, er);
+      if (fade < 1) {
+        float ol, orr, od = early(from, ol, orr);
+        el = ol + fade * (el - ol); er = orr + fade * (er - orr); d = od + fade * (d - od);
+        fade += 1.f / 1024; // about 21 ms
       }
-      float d = pre.at(pd) + v[SEND] * 0.0015f * (el + er);
+      d += v[SEND] * 0.0015f * (el + er);
       for (int i = 0; i < 6; i++) {
         float z = ap[i].at(apl[i]), y = d - diff * z;
         ap[i].push(y); d = z + diff * y;
@@ -214,10 +290,10 @@ public:
       ml *= duck; mr *= duck;
       float mid = 0.5f * (ml + mr), side = 0.5f * (ml - mr) * g[3];
       float out[2] = {g[0] * L + mid + side, g[0] * R + mid - side};
-      for (int c = 0; c < 2; c++) { // transparent below 0.9, soft knee above
-        float a = std::fabs(out[c]);
-        io[2*f+c] = a <= 0.9f ? out[c] : std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) * 10), out[c]);
-      }
+      // peak limiter instead of waveshaping: untouched below full scale, about 0.1 s release
+      float top = std::max(std::fabs(out[0]), std::fabs(out[1])), need = top > 0.999f ? 0.999f / top : 1;
+      lim = need < lim ? need : lim + 0.0002f * (need - lim);
+      io[2*f] = out[0] * lim; io[2*f+1] = out[1] * lim;
       if (sc) {
         sc->add(0, g[0] * L, g[0] * R); sc->add(1, mid + side, mid - side); sc->add(2, io[2*f], io[2*f+1]);
         // Any non-zero input sample is audio. The reverb tail counts until it is smaller
