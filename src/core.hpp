@@ -12,12 +12,12 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <string>
 #include <thread>
-#include "tail.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -165,16 +165,6 @@ inline int importPresets(const std::string &path) {
   return n;
 }
 
-struct Line {
-  std::vector<float> b; unsigned w = 0, m;
-  explicit Line(unsigned n = 16384) : b(n, 0.f), m(n - 1) {}
-  void push(float x) { b[w++ & m] = x; }
-  float at(unsigned d) const { return b[(w - d) & m]; }
-  float frac(float d) const { // cubic: keeps the highs while the delay is modulated
-    unsigned i = (unsigned)d; float t = d - i, a = at(i - 1), b = at(i), c = at(i + 1), e = at(i + 2);
-    return b + 0.5f * t * (c - a + t * (2*a - 5*b + 4*c - e + t * (3*(b - c) + e - a))); }
-};
-
 // History as min/max columns; written by the audio thread, read by the UI.
 // The ring is far longer than the 2 s on screen, so new audio never lands on columns being drawn.
 struct Scope {
@@ -266,136 +256,7 @@ struct ScopeClock {
   }
 };
 
-class Reverb {
-  static constexpr float FS = 48000, TAU = 6.2831853f;
-  Line pre{65536}, ap[6], fdn[8];
-  float len[8] = {}, lo[8] = {}, hf[8] = {}, lp[2] = {}, hp[2] = {}, g[4] = {}, phase = 0, env = 0, lim = 1, fade = 1;
-  struct Taps { unsigned pd, l[8], r[8]; } from = {}, to = {};
-  float early(const Taps &t, float &el, float &er) const { // returns the pre-delayed input
-    el = er = 0;
-    for (int i = 0; i < 8; i++) {
-      float a = 0.6f - 0.06f * i;
-      el += pre.at(t.l[i]) * a * 0.6f;
-      er += pre.at(t.r[i]) * (i & 1 ? -a : a) * 0.6f;
-    }
-    return pre.at(t.pd);
-  }
-  // Silent input, nothing crossfading, not frozen: run the C loop (tail.c) on our own delay lines.
-  void silentTail(float *io, int n, const Tail &fixed, Scope *sc) {
-    Tail t = fixed; float tap[256 * 7];
-    t.pre = {pre.b.data(), pre.w};
-    for (int i = 0; i < 6; i++) t.ap[i] = {ap[i].b.data(), ap[i].w};
-    for (int i = 0; i < 8; i++) { t.fdn[i] = {fdn[i].b.data(), fdn[i].w}; t.len[i] = len[i]; t.lo[i] = lo[i]; t.hf[i] = hf[i]; }
-    for (int i = 0; i < 2; i++) { t.lp[i] = lp[i]; t.hp[i] = hp[i]; }
-    for (int i = 0; i < 4; i++) t.g[i] = g[i];
-    t.env = env; t.lim = lim;
-    tail_run(&t, io, n, sc ? tap : nullptr);
-    pre.w = t.pre.w;
-    for (int i = 0; i < 6; i++) ap[i].w = t.ap[i].w;
-    for (int i = 0; i < 8; i++) { fdn[i].w = t.fdn[i].w; len[i] = t.len[i]; lo[i] = t.lo[i]; hf[i] = t.hf[i]; }
-    for (int i = 0; i < 2; i++) { lp[i] = t.lp[i]; hp[i] = t.hp[i]; }
-    for (int i = 0; i < 4; i++) g[i] = t.g[i];
-    env = t.env; lim = t.lim;
-    if (sc) for (const float *q = tap; q != tap + 7 * n; q += 7) {
-      for (int k = 0; k < 3; k++) sc->add(k, q[2*k], q[2*k+1]);
-      sc->tick(q[6] != 0);
-    }
-  }
-  static float coef(float hz) { return 1 - std::exp(-TAU * hz / FS); }
-public:
-  // io: interleaved stereo, processed in place, at most 256 frames
-  void process(float *io, int n, const float *v, bool bypass, bool freeze = false, Scope *sc = nullptr) {
-    static const int base[8] = {1559,1931,2333,2791,3209,3671,4177,4759}, apl[6] = {142,107,379,277,89,53};
-    static const float erms[8] = {4.3f,7.9f,12.7f,17.9f,23.3f,31.1f,41.9f,53.7f};
-    float scale = 0.3f + v[SIZE] / 70, step[8], gl[8], gh[8];
-    phase = std::fmod(phase + TAU * v[SPEED] * n / FS, TAU);
-    for (int i = 0; i < 8; i++) {
-      float target = base[i] * scale + v[MOD] * 0.24f * (1 + std::sin(phase + i * TAU / 8));
-      if (len[i] == 0) len[i] = target;
-      step[i] = std::max(-0.25f, std::min(0.25f, (target - len[i]) / n)); // glide, no clicks
-      if (freeze) step[i] = 0;
-      gh[i] = std::pow(10.f, -3 * len[i] / (FS * v[DEC]));
-      gl[i] = std::pow(10.f, -3 * len[i] / (FS * v[DEC] * v[BASS]));
-    }
-    float ahc = coef(v[HCUT]), alc = coef(v[LCUT]), ax = coef(v[CROSS]);
-    float ad = v[DAMP] > 19900 ? 1 : coef(v[DAMP]), diff = 0.0075f * v[DIFF];
-    float want[4] = {bypass ? 1 : gain(v[DRY]), bypass ? 0 : gain(v[ER]), bypass ? 0 : gain(v[WET]), v[SEP] / 100};
-    Taps t; t.pd = (unsigned)(v[PRE] * FS / 1000) + 1;
-    for (int i = 0; i < 8; i++) {
-      t.l[i] = t.pd + (unsigned)(erms[i] * scale * FS / 1000);
-      t.r[i] = t.pd + (unsigned)(erms[i] * 1.13f * scale * FS / 1000);
-    }
-    if (!to.pd) to = t;
-    else if (fade >= 1 && std::memcmp(&t, &to, sizeof t)) { from = to; to = t; fade = 0; } // crossfade, no clicks
-
-    bool silent = !freeze && fade >= 1;
-    for (int i = 0; silent && i < 2 * n; i++) silent = io[i] == 0;
-    if (silent) {
-      Tail k{};
-      for (int i = 0; i < 8; i++) { k.step[i] = step[i]; k.gl[i] = gl[i]; k.gh[i] = gh[i]; k.l[i] = to.l[i]; k.r[i] = to.r[i]; }
-      for (int i = 0; i < 4; i++) k.want[i] = want[i];
-      k.pd = to.pd; k.ahc = ahc; k.alc = alc; k.ax = ax; k.ad = ad; k.diff = diff;
-      k.send = v[SEND] * 0.0015f; k.duck = v[DUCK] * 0.01f;
-      silentTail(io, n, k, sc);
-      return;
-    }
-
-    for (int f = 0; f < n; f++) {
-      float L = io[2*f], R = io[2*f+1];
-      float x = 0.5f * (v[SIDE] > 0.5f ? L - R : L + R);
-      for (float &s : lp) { s += ahc * (x - s); x = s; }
-      for (float &s : hp) { s += alc * (x - s); x -= s; }
-      pre.push(x);
-      float el, er, d = early(to, el, er);
-      if (fade < 1) {
-        float ol, orr, od = early(from, ol, orr);
-        el = ol + fade * (el - ol); er = orr + fade * (er - orr); d = od + fade * (d - od);
-        fade += 1.f / 1024; // about 21 ms
-      }
-      d += v[SEND] * 0.0015f * (el + er);
-      for (int i = 0; i < 6; i++) {
-        float z = ap[i].at(apl[i]), y = d - diff * z;
-        ap[i].push(y); d = z + diff * y;
-      }
-      float o[8], wl = 0, wr = 0;
-      for (int i = 0; i < 8; i++) {
-        len[i] += step[i];
-        float s = freeze ? fdn[i].at((unsigned)std::lround(len[i])) : fdn[i].frac(len[i]);
-        if (freeze) { o[i] = s; wl += (i & 1 ? -s : s); wr += (i & 2 ? -s : s); continue; }
-        lo[i] += ax * (s - lo[i]);
-        s = gl[i] * lo[i] + gh[i] * (s - lo[i]);
-        hf[i] += ad * (s - hf[i]);
-        o[i] = hf[i];
-        wl += (i & 1 ? -o[i] : o[i]);
-        wr += (i & 2 ? -o[i] : o[i]);
-      }
-      for (int h = 1; h < 8; h <<= 1) // fast Hadamard feedback matrix
-        for (int i = 0; i < 8; i++)
-          if (!(i & h)) { float a = o[i], b = o[i+h]; o[i] = a + b; o[i+h] = a - b; }
-      for (int i = 0; i < 8; i++) fdn[i].push(o[i] * 0.35355339f + (freeze ? 0 : (i % 3 ? -d : d) * 0.35f));
-
-      for (int k = 0; k < 4; k++) g[k] += 0.002f * (want[k] - g[k]);
-      float peak = std::max(std::fabs(L), std::fabs(R));
-      env += (peak > env ? 0.01f : 0.00008f) * (peak - env);
-      float duck = 1 - v[DUCK] * 0.01f * std::min(1.f, env * 4);
-      float ml = g[1] * el + g[2] * wl * 0.45f, mr = g[1] * er + g[2] * wr * 0.45f;
-      ml *= duck; mr *= duck;
-      float mid = 0.5f * (ml + mr), side = 0.5f * (ml - mr) * g[3];
-      float out[2] = {g[0] * L + mid + side, g[0] * R + mid - side};
-      // peak limiter instead of waveshaping: untouched below full scale, about 0.1 s release
-      float top = std::max(std::fabs(out[0]), std::fabs(out[1])), need = top > 0.999f ? 0.999f / top : 1;
-      lim = need < lim ? need : lim + 0.0002f * (need - lim);
-      io[2*f] = out[0] * lim; io[2*f+1] = out[1] * lim;
-      if (sc) {
-        sc->add(0, g[0] * L, g[0] * R); sc->add(1, mid + side, mid - side); sc->add(2, io[2*f], io[2*f+1]);
-        // Any non-zero input sample is audio. The reverb tail counts until it is smaller
-        // than one step of a 24-bit sound card, which is when nothing comes out any more.
-        const float step24 = 1.f / 8388608;
-        sc->tick(L != 0 || R != 0 || std::fabs(io[2*f]) >= step24 || std::fabs(io[2*f+1]) >= step24);
-      }
-    }
-  }
-};
+#include "reverb.hpp"
 
 inline std::vector<std::string> outputs() {
   std::vector<std::string> r; void **h;

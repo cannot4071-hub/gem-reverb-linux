@@ -1,21 +1,23 @@
 #include <gtk/gtk.h>
-#include "core.hpp"
+#include "state.hpp"
+#include "draw.h"
+static_assert(sizeof(std::atomic<float>) == sizeof(float), "draw.c reads the scope rings directly");
 
 static Audio *audio;
 static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry, *osc, *traces[3];
 static ScopeClock scopeClock;
 static std::vector<Preset> list;
+static GtkWidget *devBox, *scopeWin;
+static AB ab;
+static Settings st;
 static Preset loaded = FACTORY[0]; // double-click goes back to this
 
 static gboolean draw(GtkWidget *w, cairo_t *cr, gpointer) {
-  int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w);
   float v[NP]; for (int i = 0; i < NP; i++) v[i] = audio->p[i];
   GdkRGBA c; GtkStyleContext *s = gtk_widget_get_style_context(w);
   gtk_style_context_get_color(s, gtk_style_context_get_state(s), &c);
-  gdk_cairo_set_source_rgba(cr, &c);
-  float span = std::max(1.f, v[PRE] / 1000 + v[DEC]);
-  for (int x = 0; x < W; x += 4) cairo_rectangle(cr, x, H, 2, -H * shape(v, span * x / W));
-  cairo_fill(cr);
+  draw_graph(cr, gtk_widget_get_allocated_width(w), gtk_widget_get_allocated_height(w), gtk_widget_get_scale_factor(w),
+             v, c.red, c.green, c.blue, c.alpha);
   return TRUE;
 }
 static void changed(GtkRange *r, gpointer d) {
@@ -49,6 +51,38 @@ static void preset(GtkComboBox *c, gpointer) {
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(side), list[n].v[SIDE] > 0.5f);
   gtk_entry_set_text(GTK_ENTRY(entry), n < NFACTORY ? "" : list[n].name.c_str());
   gtk_widget_queue_draw(graph);
+}
+static void setValues(const float *v) { // sliders, labels, side tick and engine
+  for (int i = 0; i < SIDE; i++) {
+    gtk_range_set_value(GTK_RANGE(scales[i]), toPos(i, v[i]));
+    audio->p[i] = v[i];
+    gtk_label_set_text(GTK_LABEL(vals[i]), text(i, v[i]).c_str());
+  }
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(side), v[SIDE] > 0.5f);
+  audio->p[SIDE] = v[SIDE] > 0.5f;
+  gtk_widget_queue_draw(graph);
+}
+static void flip(GtkButton *b, gpointer) {
+  float v[NP]; for (int i = 0; i < NP; i++) v[i] = audio->p[i];
+  ab_flip(&ab, v); setValues(v);
+  gtk_button_set_label(b, ab.cur ? "A/B: B" : "A/B: A");
+}
+static void copySlot(GtkButton *, gpointer) {
+  float v[NP]; for (int i = 0; i < NP; i++) v[i] = audio->p[i];
+  ab_copy(&ab, v);
+  gtk_label_set_text(GTK_LABEL(status), ab.cur ? "Copied B to A" : "Copied A to B");
+}
+static gboolean remember(GtkWidget *, GdkEvent *, gpointer) { // before the widgets are destroyed
+  for (int i = 0; i < NP; i++) st.v[i] = audio->p[i];
+  gchar *d = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(devBox)), *p = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(pre));
+  if (d) std::snprintf(st.device, sizeof st.device, "%s", d);
+  std::snprintf(st.preset, sizeof st.preset, "%s", p ? p : "");
+  g_free(d); g_free(p);
+  st.scope_open = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(osc));
+  for (int t = 0; t < 3; t++) st.traces[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
+  gtk_window_get_size(GTK_WINDOW(scopeWin), &st.width, &st.height);
+  saveState(st);
+  return FALSE;
 }
 static void refill(const std::string &name) {
   list = presets();
@@ -97,30 +131,10 @@ static void device(GtkComboBoxText *c, gpointer) {
   g_free(d);
 }
 static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
-  const char *names[3] = {"DRY", "WET", "MIX"};
   Scope &s = audio->scope;
-  bool on[3]; int shown = 0;
-  for (int t = 0; t < 3; t++) shown += on[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
-  int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w) / std::max(1, shown), N = Scope::COLS;
-  unsigned end = scopeClock.end;
-  cairo_set_source_rgb(cr, 0, 0, 0); cairo_paint(cr);
-  cairo_set_line_width(cr, 1);
-  for (int t = 0, slot = 0; t < 3; t++) {
-    if (!on[t]) continue;
-    double top = slot++ * H + 2, h = H - 4, mid = top + h / 2;
-    cairo_set_source_rgb(cr, 0, 0.35, 0.15);
-    for (int k = 0; k <= 4; k++) { double y = (int)(top + h * k / 4) + 0.5; cairo_move_to(cr, 0, y); cairo_line_to(cr, W, y); }
-    for (int c = 0; c < N; c++) if ((end + c) % 25 == 0) { double x = (int)(1.0 * c * W / N) + 0.5; cairo_move_to(cr, x, top); cairo_line_to(cr, x, top + h); }
-    cairo_stroke(cr);
-    cairo_set_source_rgb(cr, 0, 1, 0);
-    for (int c = 0; c < N; c++) {
-      int i = (end - N + c) % Scope::RING;
-      double x = 1.0 * c * W / N, a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
-      cairo_rectangle(cr, x, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a));
-    }
-    cairo_fill(cr);
-    cairo_move_to(cr, 6, top + 12); cairo_show_text(cr, names[t]);
-  }
+  int on[3]; for (int t = 0; t < 3; t++) on[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
+  draw_scope(cr, gtk_widget_get_allocated_width(w), gtk_widget_get_allocated_height(w), gtk_widget_get_scale_factor(w),
+             s.lo, s.hi, Scope::RING, Scope::COLS, scopeClock.end, on);
   return TRUE;
 }
 static gboolean animate(GtkWidget *w, GdkFrameClock *frames, gpointer) { // once per screen frame
@@ -174,13 +188,15 @@ int main(int argc, char **argv) {
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8),
     *byp = gtk_check_button_new_with_label("Bypass"), *frz = gtk_check_button_new_with_label("Freeze"),
     *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new(),
-    *imp = gtk_button_new_with_label("Import"), *exp = gtk_button_new_with_label("Export");
+    *imp = gtk_button_new_with_label("Import"), *exp = gtk_button_new_with_label("Export"),
+    *abBtn = gtk_button_new_with_label("A/B: A"), *cpy = gtk_button_new_with_label("Copy to other");
+  devBox = dev;
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new();
   osc = gtk_check_button_new_with_label("Oscilloscope");
   side = gtk_check_button_new_with_label("Process side signal");
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
   for (GtkWidget *w : {pre, entry, save, del, imp, exp}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
-  for (GtkWidget *w : {side, byp, osc, frz}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
+  for (GtkWidget *w : {side, byp, osc, frz, abBtn, cpy}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), dev, FALSE, FALSE, 0);
   gtk_box_pack_end(GTK_BOX(bar2), gtk_label_new("Output"), FALSE, FALSE, 0);
   for (GtkWidget *w : {bar, bar2}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
@@ -189,7 +205,7 @@ int main(int argc, char **argv) {
   g_signal_connect(graph, "draw", G_CALLBACK(draw), NULL);
   gtk_box_pack_start(GTK_BOX(root), graph, TRUE, TRUE, 0);
   g_signal_connect(osc, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer w) {
-    if (gtk_toggle_button_get_active(b)) gtk_window_present(GTK_WINDOW(w)); else gtk_widget_hide(GTK_WIDGET(w)); }), scopeWindow());
+    if (gtk_toggle_button_get_active(b)) gtk_window_present(GTK_WINDOW(w)); else gtk_widget_hide(GTK_WIDGET(w)); }), scopeWin = scopeWindow());
   GtkWidget *grid = gtk_grid_new();
   gtk_grid_set_column_spacing(GTK_GRID(grid), 8); gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
   gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
@@ -219,7 +235,9 @@ int main(int argc, char **argv) {
   gtk_box_pack_start(GTK_BOX(root), grid, FALSE, FALSE, 0);
   status = gtk_label_new("No output device found");
   gtk_box_pack_start(GTK_BOX(root), status, FALSE, FALSE, 0);
-  for (auto &d : outputs()) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(dev), d.c_str());
+  st = loadState();
+  int devIndex = 0, count = 0;
+  for (auto &d : outputs()) { gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(dev), d.c_str()); if (d == st.device) devIndex = count; count++; }
   g_signal_connect(pre, "changed", G_CALLBACK(preset), NULL);
   g_signal_connect(dev, "changed", G_CALLBACK(device), NULL);
   g_signal_connect(side, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->p[SIDE] = gtk_toggle_button_get_active(b); }), NULL);
@@ -230,11 +248,18 @@ int main(int argc, char **argv) {
   g_signal_connect(imp, "clicked", G_CALLBACK(transfer), NULL);
   g_signal_connect(exp, "clicked", G_CALLBACK(transfer), GINT_TO_POINTER(1));
   g_signal_connect(frz, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->freeze = gtk_toggle_button_get_active(b); }), NULL);
-  refill(FACTORY[0].name);
-  gtk_combo_box_set_active(GTK_COMBO_BOX(dev), 0);
+  refill(st.preset);
+  setValues(st.v);
+  ab_init(&ab, st.v);
+  g_signal_connect(abBtn, "clicked", G_CALLBACK(flip), NULL);
+  g_signal_connect(cpy, "clicked", G_CALLBACK(copySlot), NULL);
+  g_signal_connect(win, "delete-event", G_CALLBACK(remember), NULL);
+  gtk_combo_box_set_active(GTK_COMBO_BOX(dev), devIndex);
   g_timeout_add(500, watch, NULL);
   gtk_widget_show_all(win);
-  if (g_getenv("GEM_SCOPE")) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), TRUE);
+  for (int t = 0; t < 3; t++) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(traces[t]), st.traces[t]);
+  gtk_window_resize(GTK_WINDOW(scopeWin), st.width, st.height);
+  if (st.scope_open || g_getenv("GEM_SCOPE")) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), TRUE);
   gtk_main();
   a.stop();
 }

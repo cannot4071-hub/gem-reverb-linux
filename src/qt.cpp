@@ -1,5 +1,5 @@
 #include <QtWidgets>
-#include "core.hpp"
+#include "state.hpp"
 
 struct Graph : QWidget {
   Audio &a;
@@ -65,6 +65,7 @@ struct Knob : QSlider {
 // The oscilloscope window is only ever hidden, so its size and ticked traces are kept.
 struct ScopeWindow : QWidget {
   std::function<void()> closed;
+  QCheckBox *boxes[3];
   explicit ScopeWindow(Scope &sc) {
     setWindowTitle("Gem Reverb Linux - Oscilloscope");
     setWindowIcon(QIcon::fromTheme("audio-card"));
@@ -79,6 +80,7 @@ struct ScopeWindow : QWidget {
     for (int t = 0; t < 3; t++) {
       auto *box = new QCheckBox(names[t]);
       box->setChecked(true);
+      boxes[t] = box;
       QObject::connect(box, &QCheckBox::toggled, [view, t](bool v) { view->on[t] = v; view->update(); });
       bar->addWidget(box);
     }
@@ -112,7 +114,8 @@ int main(int argc, char **argv) {
     pre->setCurrentIndex(pre->findText(sel));
   };
   bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addWidget(imp); bar->addWidget(exp); bar->addStretch();
-  bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(osc); bar2->addWidget(frz); bar2->addStretch();
+  auto *abBtn = new QPushButton("A/B: A"), *cpy = new QPushButton("Copy to other");
+  bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(osc); bar2->addWidget(frz); bar2->addWidget(abBtn); bar2->addWidget(cpy); bar2->addStretch();
   bar2->addWidget(new QLabel("Output")); bar2->addWidget(dev);
   root->addLayout(bar); root->addLayout(bar2);
   auto *graph = new Graph(a);
@@ -150,6 +153,17 @@ int main(int argc, char **argv) {
   auto *status = new QLabel("No output device found");
   root->addWidget(status);
   for (auto &d : outputs()) dev->addItem(QString::fromStdString(d));
+  Settings st = loadState();
+  AB ab;
+  if (dev->findText(st.device) >= 0) dev->setCurrentIndex(dev->findText(st.device));
+  auto setValues = [&](const float *v) {
+    for (int i = 0; i < SIDE; i++) {
+      sliders[i]->setValue(toPos(i, v[i])); a.p[i] = v[i]; // exact value, not the slider step
+    }
+    side->setChecked(v[SIDE] > 0.5f); a.p[SIDE] = v[SIDE] > 0.5f;
+    graph->update();
+  };
+  auto live = [&](float *v) { for (int i = 0; i < NP; i++) v[i] = a.p[i]; };
   auto start = [&] {
     if (dev->count()) status->setText(QString::fromStdString(a.start(dev->currentText().toStdString())));
   };
@@ -185,14 +199,33 @@ int main(int argc, char **argv) {
   QObject::connect(frz, &QCheckBox::toggled, [&](bool on) { a.freeze = on; });
   QObject::connect(side, &QCheckBox::toggled, [&](bool on) { a.p[SIDE] = on; graph->update(); });
   QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { a.bypass = on; });
+  QObject::connect(abBtn, &QPushButton::clicked, [&] {
+    float v[NP]; live(v); ab_flip(&ab, v); setValues(v);
+    abBtn->setText(ab.cur ? "A/B: B" : "A/B: A");
+  });
+  QObject::connect(cpy, &QPushButton::clicked, [&] {
+    float v[NP]; live(v); ab_copy(&ab, v);
+    status->setText(ab.cur ? "Copied B to A" : "Copied A to B");
+  });
   QTimer timer;
   QObject::connect(&timer, &QTimer::timeout, [&] { if (a.dead) status->setText("Audio stopped: reselect the output"); });
   timer.start(500);
-  refill(QString::fromStdString(FACTORY[0].name));
+  refill(QString::fromUtf8(st.preset));
+  setValues(st.v);
+  ab_init(&ab, st.v);
+  for (int t = 0; t < 3; t++) scopeWin.boxes[t]->setChecked(st.traces[t]);
+  scopeWin.resize(st.width, st.height);
   start();
   win.show();
-  if (qEnvironmentVariableIsSet("GEM_SCOPE")) osc->setChecked(true);
+  if (st.scope_open || qEnvironmentVariableIsSet("GEM_SCOPE")) osc->setChecked(true);
   int rc = app.exec();
+  live(st.v);
+  if (dev->count()) std::snprintf(st.device, sizeof st.device, "%s", dev->currentText().toUtf8().constData());
+  std::snprintf(st.preset, sizeof st.preset, "%s", pre->currentText().toUtf8().constData());
+  st.scope_open = osc->isChecked();
+  for (int t = 0; t < 3; t++) st.traces[t] = scopeWin.boxes[t]->isChecked();
+  st.width = scopeWin.width(); st.height = scopeWin.height();
+  saveState(st);
   a.stop();
   return rc;
 }

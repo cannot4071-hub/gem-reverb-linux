@@ -2,11 +2,12 @@
 #include <clocale>
 #include <langinfo.h>
 #include <unistd.h>
-#include "core.hpp" // before curses.h, whose names would clash with the standard headers
+#include "state.hpp" // before curses.h, whose names would clash with the standard headers
 #define NCURSES_NOMACROS
 #include <curses.h>
 
 static Audio *audio;
+static AB ab;
 static float val[NP]; // what the sliders show; the engine's copy differs while WET is off
 static int sel = 0, preIdx = 0, devIdx = 0;
 static bool wetOn = true, bypass = false, freeze = false, showScope = false, shown[3] = {true, true, true};
@@ -118,6 +119,7 @@ static void draw() {
   move(2, 1);
   button("w WET", wetOn, 'w'); button("b Bypass", bypass, 'b'); button("f Freeze", freeze, 'f');
   button("m Side", val[SIDE] > 0.5f, 'm'); button("o Scope", showScope, 'o');
+  printw("%c", ab.cur ? 'B' : 'A');
   for (int g = 0; g < 4; g++) {
     int w = COLS / 2, x = g % 2 * w, y = 3 + g / 2 * 7;
     panel(y, x, 7, w, GROUPS[g]);
@@ -152,7 +154,7 @@ static void draw() {
   attron(A_REVERSE | COLOR_PAIR(ACCENT));
   mvhline(LINES - 2, 0, ' ', COLS); mvhline(LINES - 1, 0, ' ', COLS);
   mvaddnstr(LINES - 2, 1, "Up/Down select  Left/Right adjust (, . fine  PgUp/Dn coarse)  r reset  q quit", COLS - 2);
-  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  d output  1/2/3 traces", COLS - 2);
+  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  d output  1/2/3 traces  a A/B  c copy", COLS - 2);
   attroff(A_REVERSE | COLOR_PAIR(ACCENT));
 }
 // One line of input on the status row; Esc cancels.
@@ -208,6 +210,8 @@ static bool handle(int key) { // false: quit
     case KEY_NPAGE: nudge(sel, -100); break;
     case KEY_PPAGE: nudge(sel, 100); break;
     case 'r': val[sel] = loaded.v[sel]; break;
+    case 'a': ab_flip(&ab, val); status = ab.cur ? "Slot B" : "Slot A"; break;
+    case 'c': ab_copy(&ab, val); status = ab.cur ? "Copied B to A" : "Copied A to B"; break;
     case 'w': wetOn = !wetOn; break;
     case 'b': bypass = !bypass; break;
     case 'f': freeze = !freeze; break;
@@ -313,7 +317,17 @@ int main(int, char **argv) {
     a.stop();
     return 0;
   }
-  list = presets(); load(0); apply();
+  Settings st = loadState();
+  list = presets();
+  int saved = find(st.preset);
+  load(saved < 0 ? 0 : saved);
+  std::copy(st.v, st.v + NP, val);
+  ab_init(&ab, val);
+  showScope = st.scope_open;
+  for (int k = 0; k < 3; k++) shown[k] = st.traces[k];
+  devs = outputs();
+  for (size_t i = 0; i < devs.size(); i++) if (devs[i] == st.device) devIdx = i;
+  apply();
   reconnect();
   startScreen();
   mousemask(ALL_MOUSE_EVENTS, nullptr); mouseinterval(300);
@@ -331,4 +345,10 @@ int main(int, char **argv) {
   }
   endwin();
   a.stop();
+  std::copy(val, val + NP, st.v);
+  if (!devs.empty()) std::snprintf(st.device, sizeof st.device, "%s", devs[devIdx].c_str());
+  std::snprintf(st.preset, sizeof st.preset, "%s", preIdx < 0 ? "" : list[preIdx].name.c_str());
+  st.scope_open = showScope;
+  for (int k = 0; k < 3; k++) st.traces[k] = shown[k];
+  saveState(st);
 }
