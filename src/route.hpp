@@ -110,66 +110,91 @@ inline void loadPatch(Live &m) {
   connect(m, NODE_IN, r + 1); connect(m, r + 1, e + 1); connect(m, e + 1, NODE_OUT);
 }
 
-// The Route window's geometry and mouse handling, shared by GTK and Qt
+// The Route window's view and mouse handling, shared by GTK and Qt.
+// The canvas has no edges: a plugin's x, y are in units of UX, UY pixels, and the view pans over them.
 struct RouteView {
-  static constexpr double W = 120, H = 46, PORT = 9;
+  static constexpr double H = 38, PAD = 8, GAP = 6, MARK = 18, ICON = 24, PORT = 9, UX = 640, UY = 400, OUT_X = 720;
   Live &m;
-  int drag = 0, node = -1; // drag: 1 = moving a node, 2 = pulling a wire from `node`
-  double mx = 0, my = 0, dx = 0, dy = 0;
-  explicit RouteView(Live &live) : m(live) {}
-  void origin(int n, double w, double h, double &x, double &y) const {
-    if (n == NODE_IN) { x = 10; y = (h - H) / 2; }
-    else if (n == NODE_OUT) { x = w - W - 10; y = (h - H) / 2; }
-    else { x = m.plug[n - 1].x * (w - W); y = m.plug[n - 1].y * (h - H); }
+  int drag = 0, node = -1; // drag: 1 = moving a node, 2 = pulling a wire from `node`, 3 = panning
+  double mx = 0, my = 0, dx = 0, dy = 0, panx = 0, pany = 0;
+  double wide[NODES]; // block widths, measured by the toolkit with its own font
+  bool placed = false;
+  explicit RouteView(Live &live) : m(live) { std::fill(wide, wide + NODES, 80.0); }
+  static bool isPlugin(int n) { return n != NODE_IN && n != NODE_OUT; }
+  void fit(int n, double text) { wide[n] = isPlugin(n) ? 2 * (PAD + MARK + GAP) + text : 2 * PAD + ICON; }
+  void world(int n, double &x, double &y) const {
+    if (n == NODE_IN) { x = 0; y = UY / 2; }
+    else if (n == NODE_OUT) { x = OUT_X; y = UY / 2; }
+    else { x = m.plug[n - 1].x * UX; y = m.plug[n - 1].y * UY; }
   }
-  void port(int n, bool out, double w, double h, double &x, double &y) const { origin(n, w, h, x, y); if (out) x += W; y += H / 2; }
-  int wireAt(double px, double py, double w, double h, int &from) const { // returns the destination node or -1
+  void origin(int n, double &x, double &y) const { world(n, x, y); x += panx; y += pany; }
+  void port(int n, bool out, double &x, double &y) const { origin(n, x, y); if (out) x += wide[n]; y += H / 2; }
+  void center(int n, double w, double h) {
+    double x, y; world(n, x, y);
+    panx = std::round(w / 2 - x - wide[n] / 2); pany = std::round(h / 2 - y - H / 2);
+  }
+  void start(double w, double h) { // first paint: show Input and Output around the middle
+    if (placed) return;
+    placed = true;
+    panx = std::round((w - OUT_X - wide[NODE_OUT]) / 2); pany = std::round((h - UY - H) / 2);
+  }
+  void add(int type, double w, double h) { // new plugins appear in the middle of what is on screen
+    const int i = addPlugin(m, type);
+    if (i < 0) return;
+    m.plug[i].x = (w / 2 - panx - 40 + 14 * (i % 4)) / UX;
+    m.plug[i].y = (h / 2 - pany - H / 2 + 14 * (i % 4)) / UY;
+  }
+  void pan(double x, double y) { panx += x; pany += y; }
+  int wireAt(double px, double py, int &from) const { // returns the destination node or -1
     for (int d = 0; d < NODES; d++) for (int s = 0; s < NODES; s++) {
       if (!wired(m, s, d) || !nodeAlive(m, s) || !nodeAlive(m, d)) continue;
-      double ax, ay, bx, by; port(s, true, w, h, ax, ay); port(d, false, w, h, bx, by);
+      double ax, ay, bx, by; port(s, true, ax, ay); port(d, false, bx, by);
       double vx = bx - ax, vy = by - ay, t = std::max(0.0, std::min(1.0, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy + 1e-9)));
       if (std::hypot(px - ax - t * vx, py - ay - t * vy) < 6) { from = s; return d; }
     }
     return -1;
   }
-  void press(double px, double py, int button, double w, double h) {
+  void press(double px, double py, int button) {
     mx = px; my = py; drag = 0;
+    if (button == 2) { drag = 3; return; }
     for (int n = NODES - 1; n >= 0; n--) {
       if (!nodeAlive(m, n)) continue;
-      double x, y, ox, oy; origin(n, w, h, x, y);
-      if (button == 1 && n != NODE_OUT) { port(n, true, w, h, ox, oy); if (std::hypot(px - ox, py - oy) < PORT) { drag = 2; node = n; return; } }
+      double x, y, ox, oy; origin(n, x, y);
+      if (button == 1 && n != NODE_OUT) { port(n, true, ox, oy); if (std::hypot(px - ox, py - oy) < PORT) { drag = 2; node = n; return; } }
       if (button == 1 && n != NODE_IN) { // pull a wire off an input to move or drop it
-        port(n, false, w, h, ox, oy);
+        port(n, false, ox, oy);
         if (std::hypot(px - ox, py - oy) < PORT) {
           for (int s = 0; s < NODES; s++) if (wired(m, s, n)) { disconnect(m, s, n); drag = 2; node = s; return; }
           return;
         }
       }
-      if (px < x || px > x + W || py < y || py > y + H) continue;
+      if (px < x || px > x + wide[n] || py < y || py > y + H) continue;
       if (button == 3) { unplug(m, n); return; }
-      if (n == NODE_IN || n == NODE_OUT) return;
-      if (px > x + W - 20 && py < y + 20) removePlugin(m, n - 1);
-      else if (px < x + 22 && py < y + 20) m.plug[n - 1].on = !m.plug[n - 1].on;
+      if (!isPlugin(n)) return;
+      if (px > x + wide[n] - PAD - MARK) removePlugin(m, n - 1);
+      else if (px < x + PAD + MARK) m.plug[n - 1].on = !m.plug[n - 1].on;
       else { drag = 1; node = n; dx = px - x; dy = py - y; }
       return;
     }
-    // not on a box: a right-click removes the wire under the pointer
-    if (button == 3) { int from, d = wireAt(px, py, w, h, from); if (d >= 0) disconnect(m, from, d); }
+    // not on a box
+    if (button == 1) drag = 3;
+    else if (button == 3) { int from, d = wireAt(px, py, from); if (d >= 0) disconnect(m, from, d); }
   }
-  void motion(double px, double py, double w, double h) {
+  void motion(double px, double py) {
+    if (drag == 3) pan(px - mx, py - my);
     mx = px; my = py;
     if (drag == 1 && nodeAlive(m, node)) {
-      m.plug[node - 1].x = std::max(0.0, std::min(1.0, (px - dx) / (w - W)));
-      m.plug[node - 1].y = std::max(0.0, std::min(1.0, (py - dy) / (h - H)));
+      m.plug[node - 1].x = (px - dx - panx) / UX;
+      m.plug[node - 1].y = (py - dy - pany) / UY;
     }
   }
-  void release(double px, double py, double w, double h) {
+  void release(double px, double py) {
     if (drag == 2) for (int n = 0; n < NODES; n++) {
       if (!nodeAlive(m, n) || n == NODE_IN) continue;
-      double x, y; origin(n, w, h, x, y);
-      if (px >= x - PORT && px <= x + W && py >= y && py <= y + H) { connect(m, node, n); break; }
+      double x, y; origin(n, x, y);
+      if (px >= x - PORT && px <= x + wide[n] && py >= y && py <= y + H) { connect(m, node, n); break; }
     }
     drag = 0;
   }
 };
-static const char *const ROUTE_HELP = "Drag from a right dot to a box to wire it. Right-click a wire or box to unwire. Box corners: on/off, remove.";
+static const char *const ROUTE_HELP = "Drag empty space or scroll to move around. Drag from a right dot to a box to wire it. Right-click a wire or box to unwire.";
