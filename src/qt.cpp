@@ -1,11 +1,11 @@
-#include <QtWidgets>
-#include "state.hpp"
+#include "qtkit.hpp"
+#include "remote.hpp"
 #define DRAW_NO_CAIRO
 #include "draw.h"
 
 struct Graph : QWidget {
-  Audio &a;
-  explicit Graph(Audio &au) : a(au) { setMinimumHeight(100); }
+  Remote &a;
+  explicit Graph(Remote &au) : a(au) { setMinimumHeight(100); }
   void paintEvent(QPaintEvent *) override {
     QPainter q(this);
     float v[NP]; for (int i = 0; i < NP; i++) v[i] = a.p[i];
@@ -91,13 +91,14 @@ struct ScopeWindow : QWidget {
 int main(int argc, char **argv) {
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
   QApplication app(argc, argv);
-  Audio a;
+  gemTheme(app);
+  Remote a;
   QWidget win; win.setWindowTitle("Gem Reverb Linux");
   win.setWindowIcon(QIcon::fromTheme("audio-card"));
   win.resize(720, 520);
   auto *root = new QVBoxLayout(&win);
   auto *bar = new QHBoxLayout, *bar2 = new QHBoxLayout;
-  auto *pre = new QComboBox, *dev = new QComboBox;
+  auto *pre = new QComboBox;
   auto *name = new QLineEdit;
   name->setPlaceholderText("Preset name");
   auto *save = new QPushButton("Save"), *del = new QPushButton("Delete");
@@ -113,7 +114,6 @@ int main(int argc, char **argv) {
   bar->addWidget(pre); bar->addWidget(name); bar->addWidget(save); bar->addWidget(del); bar->addWidget(imp); bar->addWidget(exp); bar->addStretch();
   auto *abBtn = new QPushButton("A/B: A"), *cpy = new QPushButton("Copy to other");
   bar2->addWidget(side); bar2->addWidget(byp); bar2->addWidget(osc); bar2->addWidget(frz); bar2->addWidget(abBtn); bar2->addWidget(cpy); bar2->addStretch();
-  bar2->addWidget(new QLabel("Output")); bar2->addWidget(dev);
   root->addLayout(bar); root->addLayout(bar2);
   auto *graph = new Graph(a);
   root->addWidget(graph, 1);
@@ -147,12 +147,11 @@ int main(int argc, char **argv) {
     grid->addWidget(box, g / 2, g % 2);
   }
   root->addLayout(grid);
-  auto *status = new QLabel("No output device found");
-  root->addWidget(status);
-  for (auto &d : outputs()) dev->addItem(QString::fromStdString(d));
+  auto *status = new QLabel, *linkLabel = new QLabel;
+  root->addWidget(status); root->addWidget(linkLabel);
   Settings st = loadState();
   AB ab;
-  if (dev->findText(st.device) >= 0) dev->setCurrentIndex(dev->findText(st.device));
+  a.read(st.v); // the live values win over the file
   auto setValues = [&](const float *v) {
     for (int i = 0; i < SIDE; i++) {
       sliders[i]->setValue(toPos(i, v[i])); a.p[i] = v[i]; // exact value, not the slider step
@@ -161,10 +160,6 @@ int main(int argc, char **argv) {
     graph->update();
   };
   auto live = [&](float *v) { for (int i = 0; i < NP; i++) v[i] = a.p[i]; };
-  auto start = [&] {
-    if (dev->count()) status->setText(QString::fromStdString(a.start(dev->currentText().toStdString())));
-  };
-  QObject::connect(dev, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int) { start(); });
   QObject::connect(pre, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int n) {
     if (n < 0) return;
     loaded = list[n];
@@ -205,24 +200,29 @@ int main(int argc, char **argv) {
     status->setText(ab.cur ? "Copied B to A" : "Copied A to B");
   });
   QTimer timer;
-  QObject::connect(&timer, &QTimer::timeout, [&] { if (a.dead) status->setText("Audio stopped: reselect the output"); });
-  timer.start(500);
+  float seen[NP];
+  auto watch = [&] { // follow what Gem DJ and other Reverb windows are doing
+    float v[NP]; a.read(v);
+    if (std::memcmp(v, seen, sizeof v)) { std::memcpy(seen, v, sizeof v); setValues(v); }
+    byp->setChecked(a.bypass); frz->setChecked(a.freeze);
+    linkLabel->setText(QString::fromStdString(toolStatus(a.link, false)));
+  };
+  QObject::connect(&timer, &QTimer::timeout, watch);
   refill(QString::fromUtf8(st.preset));
   setValues(st.v);
   ab_init(&ab, st.v);
   for (int t = 0; t < 3; t++) scopeWin.boxes[t]->setChecked(st.traces[t]);
   scopeWin.resize(st.width, st.height);
-  start();
+  a.read(seen); watch();
+  timer.start(500);
   win.show();
   if (st.scope_open || qEnvironmentVariableIsSet("GEM_SCOPE")) osc->setChecked(true);
   int rc = app.exec();
   live(st.v);
-  if (dev->count()) std::snprintf(st.device, sizeof st.device, "%s", dev->currentText().toUtf8().constData());
   std::snprintf(st.preset, sizeof st.preset, "%s", pre->currentText().toUtf8().constData());
   st.scope_open = osc->isChecked();
   for (int t = 0; t < 3; t++) st.traces[t] = scopeWin.boxes[t]->isChecked();
   st.width = scopeWin.width(); st.height = scopeWin.height();
   saveState(st);
-  a.stop();
   return rc;
 }

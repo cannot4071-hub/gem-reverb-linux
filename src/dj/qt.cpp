@@ -1,0 +1,44 @@
+#include "../qtkit.hpp"
+#include "dj.hpp"
+
+int main(int argc, char **argv) {
+  gemEnv();
+  QApplication app(argc, argv);
+  gemTheme(app);
+  Dj dj;
+  Live &m = *dj.link.m;
+  QWidget win; win.setWindowTitle("Gem DJ Linux"); win.setWindowIcon(QIcon::fromTheme("audio-card")); win.resize(420, 300);
+  auto *root = new QVBoxLayout(&win);
+  auto *power = new QPushButton("OFF"), *rev = new QPushButton("Gem Reverb"), *eq = new QPushButton("Gem EQ"), *scan = new QPushButton("Rescan");
+  power->setObjectName("power");
+  for (auto *b : {power, rev, eq}) b->setCheckable(true);
+  auto *dev = new QComboBox;
+  auto *status = new QLabel; status->setWordWrap(true);
+  auto *row = new QHBoxLayout, *out = new QHBoxLayout;
+  row->addWidget(rev); row->addWidget(eq);
+  out->addWidget(new QLabel("Output")); out->addWidget(dev, 1); out->addWidget(scan);
+  root->addWidget(power); root->addLayout(row); root->addLayout(out); root->addWidget(status); root->addStretch();
+  auto fill = [&] {
+    QSignalBlocker block(dev);
+    dev->clear();
+    for (auto &d : dj.devs) dev->addItem(QString::fromStdString(d));
+    dev->setCurrentIndex(dev->findText(QString::fromStdString(dj.device())));
+  };
+  auto refresh = [&] {
+    dj.tick();
+    power->setChecked(m.power); power->setText(m.power ? "ON" : "OFF");
+    rev->setChecked(m.reverbOn); eq->setChecked(m.eqOn);
+    status->setText(QString::fromStdString(dj.status()));
+  };
+  // clicked() is only sent for the person's own clicks, never by setChecked()
+  QObject::connect(power, &QPushButton::clicked, [&](bool on) { m.power = on; refresh(); });
+  QObject::connect(rev, &QPushButton::clicked, [&](bool on) { m.reverbOn = on; });
+  QObject::connect(eq, &QPushButton::clicked, [&](bool on) { m.eqOn = on; });
+  QObject::connect(dev, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int) { dj.select(dev->currentText().toStdString()); });
+  QObject::connect(scan, &QPushButton::clicked, [&] { dj.rescan(); fill(); });
+  QTimer timer;
+  QObject::connect(&timer, &QTimer::timeout, refresh);
+  fill(); refresh(); timer.start(200);
+  win.show();
+  return app.exec();
+}

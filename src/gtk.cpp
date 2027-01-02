@@ -1,13 +1,16 @@
 #include <gtk/gtk.h>
-#include "state.hpp"
+#include "remote.hpp"
 #include "draw.h"
+#include "gtkkit.hpp"
 static_assert(sizeof(std::atomic<float>) == sizeof(float), "draw.c reads the scope rings directly");
 
-static Audio *audio;
+static Remote *audio;
+static GtkWidget *byp, *frz, *linkLabel;
+static float seen[NP];
 static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry, *osc, *traces[3];
 static ScopeClock scopeClock;
 static std::vector<Preset> list;
-static GtkWidget *devBox, *scopeWin;
+static GtkWidget *scopeWin;
 static AB ab;
 static Settings st;
 static Preset loaded = FACTORY[0]; // double-click goes back to this
@@ -74,10 +77,9 @@ static void copySlot(GtkButton *, gpointer) {
 }
 static gboolean remember(GtkWidget *, GdkEvent *, gpointer) { // before the widgets are destroyed
   for (int i = 0; i < NP; i++) st.v[i] = audio->p[i];
-  gchar *d = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(devBox)), *p = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(pre));
-  if (d) std::snprintf(st.device, sizeof st.device, "%s", d);
+  gchar *p = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(pre));
   std::snprintf(st.preset, sizeof st.preset, "%s", p ? p : "");
-  g_free(d); g_free(p);
+  g_free(p);
   st.scope_open = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(osc));
   for (int t = 0; t < 3; t++) st.traces[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
   gtk_window_get_size(GTK_WINDOW(scopeWin), &st.width, &st.height);
@@ -125,11 +127,6 @@ static void transfer(GtkButton *b, gpointer out) {
   }
   g_object_unref(d);
 }
-static void device(GtkComboBoxText *c, gpointer) {
-  gchar *d = gtk_combo_box_text_get_active_text(c);
-  if (d) gtk_label_set_text(GTK_LABEL(status), audio->start(d).c_str());
-  g_free(d);
-}
 static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
   Scope &s = audio->scope;
   int on[3]; for (int t = 0; t < 3; t++) on[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
@@ -171,14 +168,20 @@ static GtkWidget *scopeWindow() {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), FALSE); return TRUE; }), NULL);
   return win;
 }
+// Follow what Gem DJ and other Reverb windows are doing
 static gboolean watch(gpointer) {
-  if (audio->dead) gtk_label_set_text(GTK_LABEL(status), "Audio stopped: reselect the output");
+  float v[NP]; audio->read(v);
+  if (std::memcmp(v, seen, sizeof v)) { std::memcpy(seen, v, sizeof v); setValues(v); }
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(byp), audio->bypass);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(frz), audio->freeze);
+  gtk_label_set_text(GTK_LABEL(linkLabel), toolStatus(audio->link, false).c_str());
   return TRUE;
 }
 
 int main(int argc, char **argv) {
   gtk_init(&argc, &argv);
-  Audio a; audio = &a;
+  gemTheme();
+  Remote a; audio = &a;
   GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL), *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_window_set_title(GTK_WINDOW(win), "Gem Reverb Linux");
   gtk_window_set_icon_name(GTK_WINDOW(win), "audio-card");
@@ -186,19 +189,15 @@ int main(int argc, char **argv) {
   gtk_container_set_border_width(GTK_CONTAINER(win), 10);
   gtk_container_add(GTK_CONTAINER(win), root);
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8),
-    *byp = gtk_check_button_new_with_label("Bypass"), *frz = gtk_check_button_new_with_label("Freeze"),
-    *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *dev = gtk_combo_box_text_new(),
-    *imp = gtk_button_new_with_label("Import"), *exp = gtk_button_new_with_label("Export"),
+    *save = gtk_button_new_with_label("Save"), *del = gtk_button_new_with_label("Delete"), *imp = gtk_button_new_with_label("Import"), *exp = gtk_button_new_with_label("Export"),
     *abBtn = gtk_button_new_with_label("A/B: A"), *cpy = gtk_button_new_with_label("Copy to other");
-  devBox = dev;
+  byp = gtk_check_button_new_with_label("Bypass"); frz = gtk_check_button_new_with_label("Freeze");
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new();
   osc = gtk_check_button_new_with_label("Oscilloscope");
   side = gtk_check_button_new_with_label("Process side signal");
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
   for (GtkWidget *w : {pre, entry, save, del, imp, exp}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
   for (GtkWidget *w : {side, byp, osc, frz, abBtn, cpy}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
-  gtk_box_pack_end(GTK_BOX(bar2), dev, FALSE, FALSE, 0);
-  gtk_box_pack_end(GTK_BOX(bar2), gtk_label_new("Output"), FALSE, FALSE, 0);
   for (GtkWidget *w : {bar, bar2}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
   graph = gtk_drawing_area_new();
   gtk_widget_set_size_request(graph, -1, 100);
@@ -233,13 +232,13 @@ int main(int argc, char **argv) {
     gtk_grid_attach(GTK_GRID(grid), frame, g % 2, g / 2, 1, 1);
   }
   gtk_box_pack_start(GTK_BOX(root), grid, FALSE, FALSE, 0);
-  status = gtk_label_new("No output device found");
+  status = gtk_label_new("");
+  linkLabel = gtk_label_new("");
+  gtk_box_pack_end(GTK_BOX(root), linkLabel, FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(root), status, FALSE, FALSE, 0);
   st = loadState();
-  int devIndex = 0, count = 0;
-  for (auto &d : outputs()) { gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(dev), d.c_str()); if (d == st.device) devIndex = count; count++; }
+  audio->read(st.v); // the live values win over the file
   g_signal_connect(pre, "changed", G_CALLBACK(preset), NULL);
-  g_signal_connect(dev, "changed", G_CALLBACK(device), NULL);
   g_signal_connect(side, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->p[SIDE] = gtk_toggle_button_get_active(b); }), NULL);
   g_signal_connect(byp, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->bypass = gtk_toggle_button_get_active(b); }), NULL);
   g_signal_connect(win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
@@ -254,12 +253,11 @@ int main(int argc, char **argv) {
   g_signal_connect(abBtn, "clicked", G_CALLBACK(flip), NULL);
   g_signal_connect(cpy, "clicked", G_CALLBACK(copySlot), NULL);
   g_signal_connect(win, "delete-event", G_CALLBACK(remember), NULL);
-  gtk_combo_box_set_active(GTK_COMBO_BOX(dev), devIndex);
+  audio->read(seen); watch(NULL);
   g_timeout_add(500, watch, NULL);
   gtk_widget_show_all(win);
   for (int t = 0; t < 3; t++) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(traces[t]), st.traces[t]);
   gtk_window_resize(GTK_WINDOW(scopeWin), st.width, st.height);
   if (st.scope_open || g_getenv("GEM_SCOPE")) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), TRUE);
   gtk_main();
-  a.stop();
 }

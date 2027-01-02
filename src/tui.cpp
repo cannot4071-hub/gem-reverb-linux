@@ -2,9 +2,8 @@
 #include <clocale>
 #include <langinfo.h>
 #include <unistd.h>
-#include "state.hpp" // before curses.h, whose names would clash with the standard headers
-#define NCURSES_NOMACROS
-#include <curses.h>
+#include "remote.hpp" // before curses.h, whose names would clash with the standard headers
+#include "tuikit.hpp"
 
 // braille_avx2.S, braille_sse2.S
 typedef uint32_t braille_fn(const uint8_t *cells, wchar_t *out);
@@ -20,25 +19,29 @@ static uint32_t braille_c(const uint8_t *cells, wchar_t *out) {
 static braille_fn *brailleRow() { return braille_c; }
 #endif
 
-static Audio *audio;
+static Remote *audio;
+static float seen[NP];
 static AB ab;
 static float val[NP]; // what the sliders show; the engine's copy differs while WET is off
-static int sel = 0, preIdx = 0, devIdx = 0;
+static int sel = 0, preIdx = 0;
 static bool wetOn = true, bypass = false, freeze = false, showScope = false, shown[3] = {true, true, true};
 static std::vector<Preset> list;
 static Preset loaded = FACTORY[0]; // reset goes back to this
-static std::vector<std::string> devs;
-static std::string status = "No output device found";
+static std::string status; // last message
 static ScopeClock scopeClock;
 static bool braille = false; // needs UTF-8 and a font that has it; block characters otherwise
 struct Area { int y, x, w, key; };
-enum { ACCENT = 1, LEVEL, ALERT }; // colour pairs; plain text on terminals without colour
 static Area rows[SIDE]; // slider bars, for the mouse
 static std::vector<Area> buttons;
 
+// Values another app changed are adopted; values changed here are sent.
+static void pull() {
+  for (int i = 0; i < NP; i++) { float x = audio->p[i]; if (x != seen[i]) val[i] = seen[i] = x; }
+  wetOn = audio->link.m->wetOn; bypass = audio->bypass; freeze = audio->freeze;
+}
 static void apply() {
-  for (int i = 0; i < NP; i++) audio->p[i] = i == WET && !wetOn ? -60.f : val[i];
-  audio->bypass = bypass; audio->freeze = freeze;
+  for (int i = 0; i < NP; i++) if (val[i] != seen[i]) audio->p[i] = seen[i] = val[i];
+  audio->link.m->wetOn = wetOn; audio->bypass = bypass; audio->freeze = freeze;
 }
 static void load(int n) { preIdx = n; loaded = list[n]; std::copy(loaded.v, loaded.v + NP, val); }
 static int find(const std::string &name) {
@@ -46,20 +49,6 @@ static int find(const std::string &name) {
   return -1;
 }
 static void nudge(int i, int d) { val[i] = toVal(i, std::max(0, std::min(1000, toPos(i, val[i]) + d))); }
-static void reconnect() {
-  devs = outputs(); // devices may have been plugged in or out
-  if (devs.empty()) { audio->stop(); status = "No output device found"; return; }
-  devIdx %= devs.size();
-  status = audio->start(devs[devIdx]);
-}
-
-static void panel(int y, int x, int h, int w, const char *title) {
-  mvhline(y, x, ACS_HLINE, w); mvhline(y + h - 1, x, ACS_HLINE, w);
-  mvvline(y, x, ACS_VLINE, h); mvvline(y, x + w - 1, ACS_VLINE, h);
-  mvaddch(y, x, ACS_ULCORNER); mvaddch(y, x + w - 1, ACS_URCORNER);
-  mvaddch(y + h - 1, x, ACS_LLCORNER); mvaddch(y + h - 1, x + w - 1, ACS_LRCORNER);
-  attron(A_BOLD | COLOR_PAIR(ACCENT)); mvprintw(y, x + 2, " %s ", title); attroff(A_BOLD | COLOR_PAIR(ACCENT));
-}
 static void button(const char *label, bool on, int key) {
   int y, x; getyx(stdscr, y, x);
   if (on) attron(A_REVERSE | COLOR_PAIR(LEVEL));
@@ -131,7 +120,7 @@ static void draw() {
   if (COLS < 80 || LINES < 22) { mvaddstr(0, 0, "Enlarge the terminal to 80x22 (q quits)"); return; }
   attron(A_REVERSE | COLOR_PAIR(ACCENT)); mvhline(0, 0, ' ', COLS); mvaddstr(0, 1, "Gem Reverb Linux"); attroff(A_REVERSE | COLOR_PAIR(ACCENT));
   mvprintw(1, 1, "Preset: %s", preIdx < 0 ? "-" : list[preIdx].name.c_str());
-  mvprintw(1, COLS / 2, "Output: %s", devs.empty() ? "-" : devs[devIdx].c_str());
+  mvprintw(1, COLS / 2, "Output: %s", audio->link.m->device[0] ? audio->link.m->device : "-");
   move(2, 1);
   button("w WET", wetOn, 'w'); button("b Bypass", bypass, 'b'); button("f Freeze", freeze, 'f');
   button("m Side", val[SIDE] > 0.5f, 'm'); button("o Scope", showScope, 'o');
@@ -157,7 +146,8 @@ static void draw() {
   int top = 17, height = LINES - 20;
   if (showScope) drawScope(audio->scope, top, height);
   else {
-    float v[NP]; for (int i = 0; i < NP; i++) v[i] = audio->p[i];
+    float v[NP]; audio->read(v);
+    if (!wetOn) v[WET] = -60;
     float span = std::max(1.f, v[PRE] / 1000 + v[DEC]);
     for (int x = 0; x < COLS; x++) {
       int h = shape(v, span * x / COLS) * height + 0.5f;
@@ -166,36 +156,13 @@ static void draw() {
       attroff(COLOR_PAIR(ACCENT));
     }
   }
-  mvaddstr(LINES - 3, 1, audio->dead ? "Audio stopped: press d to reconnect" : status.c_str());
+  std::string line = toolStatus(audio->link, false);
+  mvaddnstr(LINES - 3, 1, (status.empty() ? line : status + "  |  " + line).c_str(), COLS - 2);
   attron(A_REVERSE | COLOR_PAIR(ACCENT));
   mvhline(LINES - 2, 0, ' ', COLS); mvhline(LINES - 1, 0, ' ', COLS);
   mvaddnstr(LINES - 2, 1, "Up/Down select  Left/Right adjust (, . fine  PgUp/Dn coarse)  r reset  q quit", COLS - 2);
-  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  d output  1/2/3 traces  a A/B  c copy", COLS - 2);
+  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  1/2/3 traces  a A/B  c copy", COLS - 2);
   attroff(A_REVERSE | COLOR_PAIR(ACCENT));
-}
-// One line of input on the status row; Esc cancels.
-static bool ask(const char *question, std::string &s) {
-  timeout(-1); curs_set(1);
-  int c;
-  for (;;) {
-    move(LINES - 3, 0); clrtoeol(); mvaddstr(LINES - 3, 1, question); addstr(s.c_str());
-    c = getch();
-    if (c == 27 || c == '\n' || c == '\r' || c == KEY_ENTER) break;
-    if (c == KEY_BACKSPACE || c == 127 || c == 8) {
-      while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();
-      if (!s.empty()) s.pop_back();
-    } else if (c >= 32 && c < 256) s += (char)c;
-  }
-  curs_set(0);
-  return c != 27 && !s.empty();
-}
-static bool confirm(const char *question) { std::string a; return ask(question, a) && (a == "y" || a == "Y"); }
-static bool askPath(const char *question, std::string &path) {
-  path = "presets.json";
-  if (!ask(question, path)) return false;
-  const char *home = std::getenv("HOME");
-  if (home && !path.compare(0, 2, "~/")) path.replace(0, 1, home);
-  return true;
 }
 static int mouse() { // returns the key a click stands for
   MEVENT e;
@@ -236,7 +203,6 @@ static bool handle(int key) { // false: quit
     case '1': case '2': case '3': shown[key - '1'] = !shown[key - '1']; break;
     case 'p': load((preIdx + 1) % list.size()); break;
     case 'P': load(preIdx > 0 ? preIdx - 1 : list.size() - 1); break;
-    case 'd': devIdx++; reconnect(); break;
     case 's':
       if (preIdx >= NFACTORY) s = list[preIdx].name;
       if (!ask("Save as: ", s)) break;
@@ -263,17 +229,6 @@ static bool handle(int key) { // false: quit
   }
   return true;
 }
-static void silent(const char *, int, const char *, int, const char *, ...) {} // ALSA messages would garble the screen
-
-static void startScreen() {
-  initscr(); raw(); noecho(); keypad(stdscr, TRUE); curs_set(0); set_escdelay(25);
-  if (has_colors() && !std::getenv("NO_COLOR")) {
-    start_color();
-    short bg = use_default_colors() == OK ? -1 : COLOR_BLACK; // keep the terminal's background
-    init_pair(ACCENT, COLOR_CYAN, bg); init_pair(LEVEL, COLOR_GREEN, bg); init_pair(ALERT, COLOR_RED, bg);
-  }
-}
-
 static void drawOsc(const Scope &s, const char *source) {
   erase();
   if (COLS < 52 || LINES < 8) { mvaddstr(0, 0, "Enlarge the terminal (q quits)"); return; }
@@ -281,41 +236,23 @@ static void drawOsc(const Scope &s, const char *source) {
   mvhline(0, 0, ' ', COLS); mvaddnstr(0, 1, "Gem Reverb Linux - Oscilloscope", COLS - 2);
   mvhline(LINES - 1, 0, ' ', COLS);
   move(LINES - 1, 1);
-  printw("1 DRY %s  2 WET %s  3 MIX %s  d output  q quit", shown[0] ? "on" : "off", shown[1] ? "on" : "off", shown[2] ? "on" : "off");
+  printw("1 DRY %s  2 WET %s  3 MIX %s  q quit", shown[0] ? "on" : "off", shown[1] ? "on" : "off", shown[2] ? "on" : "off");
   attroff(A_REVERSE | COLOR_PAIR(ACCENT));
   mvaddnstr(1, 1, source, COLS - 2);
   if (shown[0] || shown[1] || shown[2]) drawScope(s, 2, LINES - 3);
   else mvaddstr(LINES / 2, 1, "All traces are hidden: press 1, 2 or 3");
 }
-// gem-osc: only the oscilloscope. It draws the running Gem Reverb if there is one,
-// and otherwise runs the audio itself with the Default preset.
-static void oscilloscope(Audio &a) {
-  ScopeShare link;
-  bool own = !link.other(); // true while the audio is meant to run here
-  if (own) reconnect();
+// gem-osc: only the oscilloscope. It draws what Gem DJ is playing.
+static void oscilloscope(Remote &a) {
   startScreen();
   auto last = std::chrono::steady_clock::now();
   for (int key = ERR;;) {
     if (key == 'q' || key == 3) break;
     if (key >= '1' && key <= '3') shown[key - '1'] = !shown[key - '1'];
-    bool running = own && status == "Running" && !a.dead;
-    const Scope *other = running ? nullptr : link.other();
-    if (other) own = false;
-    if (key == 'd' && !other) { // change output, or take over after the other app closed
-      if (own) devIdx++;
-      own = true; reconnect();
-    }
-    std::string source;
-    if (other) source = "Source: the running Gem Reverb";
-    else if (!own) source = "Gem Reverb closed. Press d to run the audio here";
-    else if (a.dead) source = "Audio stopped: press d to reconnect";
-    else if (status != "Running") source = status + " (press d to retry)";
-    else source = "Source: gem-osc, Default preset, output " + devs[devIdx];
-    const Scope &s = other ? *other : a.scope;
     auto now = std::chrono::steady_clock::now();
-    scopeClock.advance(s.pos, std::chrono::duration<double>(now - last).count());
+    scopeClock.advance(a.scope.pos, std::chrono::duration<double>(now - last).count());
     last = now;
-    drawOsc(s, source.c_str());
+    drawOsc(a.scope, a.link.running() ? "Source: Gem DJ" : "Gem DJ is OFF: switch it on to see the signal");
     timeout(33);
     key = getch();
   }
@@ -329,29 +266,26 @@ int main(int, char **argv) {
   braille = !std::strcmp(nl_langinfo(CODESET), "UTF-8") &&
             (force ? std::strcmp(force, "0") != 0 : !term || std::strcmp(term, "linux") != 0);
   snd_lib_error_set_handler(silent);
-  Audio a; audio = &a;
+  Remote a; audio = &a;
   const char *slash = std::strrchr(argv[0], '/'), *name = slash ? slash + 1 : argv[0];
   if (!std::strcmp(name, "gem-osc") || !std::strcmp(name, "gem-oscillator")) {
     oscilloscope(a);
-    a.stop();
     return 0;
   }
   Settings st = loadState();
   list = presets();
   int saved = find(st.preset);
   load(saved < 0 ? 0 : saved);
-  std::copy(st.v, st.v + NP, val);
+  a.read(seen); std::copy(seen, seen + NP, val); // the live values win over the file
   ab_init(&ab, val);
   showScope = st.scope_open;
   for (int k = 0; k < 3; k++) shown[k] = st.traces[k];
-  devs = outputs();
-  for (size_t i = 0; i < devs.size(); i++) if (devs[i] == st.device) devIdx = i;
-  apply();
-  reconnect();
+  pull();
   startScreen();
   mousemask(ALL_MOUSE_EVENTS, nullptr); mouseinterval(300);
   auto last = std::chrono::steady_clock::now();
   for (int key = ERR;;) {
+    pull();
     if (key == KEY_MOUSE) key = mouse();
     if (!handle(key)) break;
     apply();
@@ -363,9 +297,7 @@ int main(int, char **argv) {
     key = getch();
   }
   endwin();
-  a.stop();
   std::copy(val, val + NP, st.v);
-  if (!devs.empty()) std::snprintf(st.device, sizeof st.device, "%s", devs[devIdx].c_str());
   std::snprintf(st.preset, sizeof st.preset, "%s", preIdx < 0 ? "" : list[preIdx].name.c_str());
   st.scope_open = showScope;
   for (int k = 0; k < 3; k++) st.traces[k] = shown[k];

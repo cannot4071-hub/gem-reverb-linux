@@ -25,17 +25,17 @@ jobs:
           path: shots/*.png
       - uses: actions/upload-artifact@v4
         with:
-          name: gem-reverb-linux-gtk
+          name: gem-linux-gtk
           path: dist/*-gtk.deb
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: gem-reverb-linux-qt
+          name: gem-linux-qt
           path: dist/*-qt.deb
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: gem-reverb-linux-tui
+          name: gem-linux-tui
           path: dist/*-tui.deb
           if-no-files-found: error
 
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: gem-reverb-linux-*
+          pattern: gem-linux-*
           path: dist
           merge-multiple: true
       - name: Publish the release with SHA-256 sums
