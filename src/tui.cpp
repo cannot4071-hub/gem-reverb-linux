@@ -6,6 +6,20 @@
 #define NCURSES_NOMACROS
 #include <curses.h>
 
+// braille_avx2.S, braille_sse2.S
+typedef uint32_t braille_fn(const uint8_t *cells, wchar_t *out);
+#ifdef __x86_64__
+extern "C" braille_fn braille_avx2, braille_sse2;
+static braille_fn *brailleRow() { return __builtin_cpu_supports("avx2") ? braille_avx2 : braille_sse2; }
+#else
+static uint32_t braille_c(const uint8_t *cells, wchar_t *out) {
+  uint32_t lit = 0;
+  for (int k = 0; k < 32; k++) { out[k] = 0x2800 + cells[k]; lit |= (uint32_t)(cells[k] != 0) << k; }
+  return lit;
+}
+static braille_fn *brailleRow() { return braille_c; }
+#endif
+
 static Audio *audio;
 static AB ab;
 static float val[NP]; // what the sliders show; the engine's copy differs while WET is off
@@ -16,7 +30,7 @@ static Preset loaded = FACTORY[0]; // reset goes back to this
 static std::vector<std::string> devs;
 static std::string status = "No output device found";
 static ScopeClock scopeClock;
-static bool braille = false; // needs a UTF-8 terminal; block characters otherwise
+static bool braille = false; // needs UTF-8 and a font that has it; block characters otherwise
 struct Area { int y, x, w, key; };
 enum { ACCENT = 1, LEVEL, ALERT }; // colour pairs; plain text on terminals without colour
 static Area rows[SIDE]; // slider bars, for the mouse
@@ -70,31 +84,33 @@ static int level(float v, int rows) { return (1 - v) * 0.5f * (rows - 1) + 0.5f;
 // so this has twice the horizontal and four times the vertical detail of blocks.
 static void drawTrace(const Scope &s, int t, int y, int h) {
   static const int DOT[2][4] = {{0x01, 0x02, 0x04, 0x40}, {0x08, 0x10, 0x20, 0x80}};
+  // Mark only the lit cells, then let Assembly find them 32 at a time and write each run in one call.
+  // Braille has 2 x 4 dots per cell; block characters have one.
+  static std::vector<uint8_t> cells;
+  static braille_fn *convert = brailleRow();
+  int dots = braille ? 2 : 1, tall = braille ? 4 : 1;
+  size_t stride = (COLS + 31) & ~31;
+  cells.assign(h * stride, 0);
+  for (int x = 0; x < COLS; x++)
+    for (int k = 0; k < dots; k++) {
+      float lo, hi;
+      range(s, t, dots * x + k, dots * COLS, lo, hi);
+      for (int d = level(hi, tall * h), last = level(lo, tall * h); d <= last; d++)
+        cells[(d / tall) * stride + x] |= braille ? DOT[k][d % 4] : 1;
+    }
   attron(COLOR_PAIR(LEVEL));
-  for (int x = 0; x < COLS; x++) {
-    float lo, hi;
-    if (!braille) {
-      range(s, t, x, COLS, lo, hi);
-      int a = level(hi, h);
-      mvvline(y + a, x, ACS_CKBOARD, level(lo, h) - a + 1);
-      continue;
+  for (int row = 0; row < h; row++)
+    for (int x = 0; x < COLS; x += 32) {
+      wchar_t text32[32];
+      for (uint32_t lit = convert(&cells[row * stride + x], text32); lit;) {
+        int from = __builtin_ctz(lit);
+        uint32_t gaps = ~(lit >> from);
+        int n = gaps ? __builtin_ctz(gaps) : 32;
+        if (braille) mvaddnwstr(y + row, x + from, text32 + from, n);
+        else mvhline(y + row, x + from, ACS_CKBOARD, n);
+        lit = from + n < 32 ? lit & (~0u << (from + n)) : 0;
+      }
     }
-    int a[2], b[2];
-    for (int k = 0; k < 2; k++) {
-      range(s, t, 2 * x + k, 2 * COLS, lo, hi);
-      a[k] = level(hi, 4 * h); b[k] = level(lo, 4 * h);
-    }
-    for (int row = 0; row < h; row++) {
-      int bits = 0;
-      for (int k = 0; k < 2; k++)
-        for (int d = 0; d < 4; d++)
-          if (4 * row + d >= a[k] && 4 * row + d <= b[k]) bits |= DOT[k][d];
-      if (!bits) continue;
-      // U+2800 + bits, as UTF-8
-      char c[4] = {'\xE2', (char)(0xA0 | (bits >> 6)), (char)(0x80 | (bits & 63)), 0};
-      mvaddstr(y + row, x, c);
-    }
-  }
   attroff(COLOR_PAIR(LEVEL));
 }
 // The visible traces share all of `height`: hiding one makes the others taller.
@@ -308,7 +324,10 @@ static void oscilloscope(Audio &a) {
 
 int main(int, char **argv) {
   std::setlocale(LC_ALL, "");
-  braille = !std::strcmp(nl_langinfo(CODESET), "UTF-8");
+  // The bare Linux console's usual fonts have no braille. GEM_BRAILLE=0 or 1 overrides the guess.
+  const char *term = std::getenv("TERM"), *force = std::getenv("GEM_BRAILLE");
+  braille = !std::strcmp(nl_langinfo(CODESET), "UTF-8") &&
+            (force ? std::strcmp(force, "0") != 0 : !term || std::strcmp(term, "linux") != 0);
   snd_lib_error_set_handler(silent);
   Audio a; audio = &a;
   const char *slash = std::strrchr(argv[0], '/'), *name = slash ? slash + 1 : argv[0];

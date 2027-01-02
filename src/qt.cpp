@@ -1,5 +1,7 @@
 #include <QtWidgets>
 #include "state.hpp"
+#define DRAW_NO_CAIRO
+#include "draw.h"
 
 struct Graph : QWidget {
   Audio &a;
@@ -21,6 +23,7 @@ struct ScopeView : QWidget {
   QElapsedTimer since;
   QTimer frames;
   bool on[3] = {true, true, true};
+  QImage img;
   explicit ScopeView(Scope &sc) : s(sc) {
     setMinimumSize(320, 180);
     frames.setTimerType(Qt::PreciseTimer);
@@ -34,25 +37,19 @@ struct ScopeView : QWidget {
   }
   void paintEvent(QPaintEvent *) override {
     const char *names[3] = {"DRY", "WET", "MIX"};
+    int k = qCeil(devicePixelRatioF());
+    if (img.size() != size() * k) img = QImage(size() * k, QImage::Format_RGB32);
+    if (img.isNull()) return;
+    img.setDevicePixelRatio(k);
+    const int flags[3] = {on[0], on[1], on[2]};
+    scope_pixels(reinterpret_cast<uint32_t *>(img.bits()), img.bytesPerLine() / 4, width(), height(), k,
+                 s.lo, s.hi, Scope::RING, Scope::COLS, clock.end, flags);
     QPainter q(this);
-    q.fillRect(rect(), Qt::black);
-    int shown = on[0] + on[1] + on[2];
-    int W = width(), H = height() / std::max(1, shown), N = Scope::COLS;
-    unsigned end = clock.end;
-    for (int t = 0, slot = 0; t < 3; t++) {
-      if (!on[t]) continue;
-      int top = slot++ * H + 2, h = H - 4, mid = top + h / 2;
-      q.setPen(QColor(0, 90, 40));
-      for (int k = 0; k <= 4; k++) q.drawLine(0, top + h * k / 4, W, top + h * k / 4);
-      for (int c = 0; c < N; c++) if ((end + c) % 25 == 0) q.drawLine(c * W / N, top, c * W / N, top + h);
-      for (int c = 0; c < N; c++) {
-        int i = (end - N + c) % Scope::RING;
-        double a = mid - s.hi[t][i] * h / 2, b = mid - s.lo[t][i] * h / 2;
-        q.fillRect(QRectF(1.0 * c * W / N, a, std::max(1.0, 1.0 * W / N), std::max(1.0, b - a)), QColor(0, 255, 0));
-      }
-      q.setPen(QColor(0, 255, 0));
-      q.drawText(6, top + 12, names[t]);
-    }
+    q.drawImage(0, 0, img);
+    q.setPen(QColor(0, 255, 0));
+    int H = height() / std::max(1, on[0] + on[1] + on[2]);
+    for (int t = 0, slot = 0; t < 3; t++)
+      if (on[t]) q.drawText(6, slot++ * H + 14, names[t]);
   }
 };
 

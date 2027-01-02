@@ -30,26 +30,46 @@ static inline void add(float x0, float y0, float x1, float y1, int W, int H) {
     }
   }
 }
+/* paint one covered pixel, then clear its coverage */
+static inline void paint(uint32_t *d, uint8_t *c8, uint32_t col) {
+  unsigned a = *c8;
+  uint32_t out = 0;
+  unsigned keep = 255 - ((col >> 24) * a + 127) / 255;
+  *c8 = 0;
+  for (int s = 0; s < 32; s += 8) {
+    unsigned c = (((col >> s) & 255) * a + 127) / 255 + (((*d >> s) & 255) * keep + 127) / 255;
+    out |= (c > 255 ? 255 : c) << s;
+  }
+  *d = out;
+}
+/* blend_avx2.S, blend_sse2.S: paint() for n pixels at once, n a multiple of 32 */
+typedef void blend_fn(uint32_t *d, uint8_t *cov, size_t n, uint32_t col);
+#ifdef __x86_64__
+blend_fn blend_avx2, blend_sse2;
+#endif
 /* paint premultiplied ARGB `col` through the coverage, then clear it */
 static void blend(uint32_t *px, int stride, int W, int y0, int y1, uint32_t col) {
-  for (int y = y0; y < y1; y++)
-    for (int x = 0; x < W; x++) {
-      unsigned a = cov[(size_t)y * W + x];
-      if (!a) continue;
-      cov[(size_t)y * W + x] = 0;
-      uint32_t *d = &px[(size_t)y * stride + x], out = 0;
-      unsigned keep = 255 - ((col >> 24) * a + 127) / 255;
-      for (int s = 0; s < 32; s += 8) {
-        unsigned c = (((col >> s) & 255) * a + 127) / 255 + (((*d >> s) & 255) * keep + 127) / 255;
-        out |= (c > 255 ? 255 : c) << s;
-      }
-      *d = out;
-    }
+  size_t end = 0;
+#ifdef __x86_64__
+  static blend_fn *fast;
+  if (!fast) fast = __builtin_cpu_supports("avx2") ? blend_avx2 : blend_sse2;
+  end = (size_t)W & ~(size_t)31;
+#endif
+  for (int y = y0; y < y1; y++) {
+    uint8_t *row = cov + (size_t)y * W;
+    uint32_t *d = px + (size_t)y * stride;
+#ifdef __x86_64__
+    fast(d, row, end, col);
+#endif
+    for (size_t x = end; x < (size_t)W; x++)
+      if (row[x]) paint(d + x, row + x, col);
+  }
 }
 static void fill(uint32_t *px, int stride, int W, int H, int x0, int y0, int w, int h, uint32_t col) {
   for (int y = y0 < 0 ? 0 : y0; y < y0 + h && y < H; y++)
     for (int x = x0 < 0 ? 0 : x0; x < x0 + w && x < W; x++) px[(size_t)y * stride + x] = col;
 }
+#ifndef DRAW_NO_CAIRO
 /* an image the size of the widget, kept between frames */
 static cairo_surface_t *image(cairo_surface_t **keep, int W, int H) {
   if (!*keep || cairo_image_surface_get_width(*keep) != W || cairo_image_surface_get_height(*keep) != H) {
@@ -93,17 +113,14 @@ void draw_graph(cairo_t *cr, int w, int h, int s, const float *v, double r, doub
   show(cr, sf);
 }
 
-void draw_scope(cairo_t *cr, int w, int h_all, int s, const void *lo_, const void *hi_, int ring, int cols,
-                unsigned end, const int on[3]) {
-  static cairo_surface_t *keep;
+#endif
+
+void scope_pixels(uint32_t *px, int st, int w, int h_all, int s, const void *lo_, const void *hi_, int ring, int cols,
+                  unsigned end, const int on[3]) {
   const _Atomic float *lo = lo_, *hi = hi_;
   const uint32_t grid = 0xff005926, green = 0xff00ff00;
   int W = w * s, Hall = h_all * s;
-  cairo_surface_t *sf = image(&keep, W, Hall);
-  if (!sf || !reserve(W, Hall)) return;
-  cairo_surface_flush(sf);
-  uint32_t *px = (uint32_t *)cairo_image_surface_get_data(sf);
-  int st = cairo_image_surface_get_stride(sf) / 4;
+  if (!reserve(W, Hall)) return;
   fill(px, st, W, Hall, 0, 0, W, Hall, 0xff000000);
   int shown = on[0] + on[1] + on[2], H = h_all / (shown ? shown : 1);
   float cw = hif(1, (float)w / cols);
@@ -124,6 +141,18 @@ void draw_scope(cairo_t *cr, int w, int h_all, int s, const void *lo_, const voi
     int from = (top - 1) * s, to = (top + th + 2) * s;
     blend(px, st, W, from < 0 ? 0 : from, to > Hall ? Hall : to, green);
   }
+}
+
+#ifndef DRAW_NO_CAIRO
+void draw_scope(cairo_t *cr, int w, int h_all, int s, const void *lo, const void *hi, int ring, int cols,
+                unsigned end, const int on[3]) {
+  static cairo_surface_t *keep;
+  cairo_surface_t *sf = image(&keep, w * s, h_all * s);
+  if (!sf) return;
+  cairo_surface_flush(sf);
+  scope_pixels((uint32_t *)cairo_image_surface_get_data(sf), cairo_image_surface_get_stride(sf) / 4,
+               w, h_all, s, lo, hi, ring, cols, end, on);
+  int shown = on[0] + on[1] + on[2], H = h_all / (shown ? shown : 1);
   cairo_surface_mark_dirty(sf);
   cairo_surface_set_device_scale(sf, s, s);
   cairo_t *tc = cairo_create(sf);
@@ -134,3 +163,4 @@ void draw_scope(cairo_t *cr, int w, int h_all, int s, const void *lo_, const voi
   cairo_destroy(tc);
   show(cr, sf);
 }
+#endif
