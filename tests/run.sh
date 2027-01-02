@@ -3,7 +3,8 @@
 set -e
 cd "$(dirname "$0")/.."
 export XDG_CONFIG_HOME=$(mktemp -d)
-g++ -std=c++17 -O2 -pthread -Wall tests/dsp.cpp -o /tmp/dsp $(pkg-config --cflags --libs alsa)
+gcc -std=gnu11 -O2 -Wall -c src/tail.c -o /tmp/tail.o
+g++ -std=c++17 -O2 -pthread -Wall tests/dsp.cpp /tmp/tail.o -o /tmp/dsp $(pkg-config --cflags --libs alsa)
 /tmp/dsp
 mkdir -p shots
 for ui in gtk qt; do
