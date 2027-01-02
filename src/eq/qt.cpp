@@ -1,4 +1,4 @@
-#include "../qtkit.hpp"
+#include "../style/qtkit.hpp"
 #include "editor.hpp"
 
 struct Bands : QWidget {
@@ -19,30 +19,29 @@ struct Bands : QWidget {
   void paintEvent(QPaintEvent *) override {
     QPainter q(this); q.setRenderHint(QPainter::Antialiasing);
     double W = width(), bw = W / EQ_BANDS, h = height() - TOP - BOTTOM, mid = TOP + h / 2, r = ui.range();
-    const QColor col(ui.pan ? GEM_PAN : GEM_ACCENT);
-    q.fillRect(rect(), QColor(GEM_PANEL));
-    q.setPen(QColor(GEM_EDGE));
-    for (int i = -2; i <= 2; i++) q.drawLine(QPointF(0, mid + i * h / 4), QPointF(W, mid + i * h / 4));
+    const QColor ink = palette().color(QPalette::WindowText);
+    auto shade = [&](double a) { QColor x = ink; x.setAlphaF(ink.alphaF() * a); return x; };
+    for (int i = -2; i <= 2; i++) q.setPen(shade(i ? 0.15 : 0.4)), q.drawLine(QPointF(0, mid + i * h / 4), QPointF(W, mid + i * h / 4));
     QFont f = font(); f.setPixelSize(10); q.setFont(f);
     for (int b = 0; b < EQ_BANDS; b++) {
       double y = mid - ui.value(b) / r * h / 2, x = b * bw;
       int s = ui.stateOf(b);
-      QColor fill = col; fill.setAlphaF(s == EQ_OFF ? 0.08 : 0.28);
-      q.fillRect(QRectF(x + 2, std::min(y, mid), bw - 4, std::fabs(y - mid)), fill);
-      fill.setAlphaF(s == EQ_ON ? 1 : 0.4);
-      q.fillRect(QRectF(x + 2, y - 2, bw - 4, 4), fill);
-      q.fillRect(QRectF(x + bw / 2 - 5, 5, 10, 10), QColor(s == EQ_ON ? GEM_ACCENT : s == EQ_LOCKED ? GEM_PAN : GEM_EDGE));
-      if (b % 3 == 2) { q.setPen(QColor(GEM_TEXT)); q.drawText(QPointF(x, height() - 5), QString::fromStdString(eqHz(b))); }
+      q.fillRect(QRectF(x + 2, std::min(y, mid), bw - 4, std::fabs(y - mid)), shade(s == EQ_OFF ? 0.05 : 0.2));
+      q.fillRect(QRectF(x + 2, y - 2, bw - 4, 4), shade(s == EQ_ON ? 0.8 : 0.3));
+      // band box: filled = on, crossed = locked, empty = off
+      QRectF box(x + bw / 2 - 5, 5, 10, 10);
+      q.setPen(shade(0.8));
+      if (s == EQ_ON) q.fillRect(box, shade(0.8)); else q.drawRect(box);
+      if (s == EQ_LOCKED) { q.drawLine(box.topLeft(), box.bottomRight()); q.drawLine(box.topRight(), box.bottomLeft()); }
+      if (b % 3 == 2) { q.setPen(shade(0.7)); q.drawText(QPointF(x, height() - 5), QString::fromStdString(eqHz(b))); }
     }
-    EqTarget t = ui.target(); // the heard curve, with a glow
+    EqTarget t = ui.target(); // the heard curve
     QPolygonF line;
     for (int b = 0; b < EQ_BANDS; b++) {
       double v = ui.pan ? (t.db[0][b] - t.db[1][b]) / -24 : std::max(t.db[0][b], t.db[1][b]) / EQ_RANGE;
       line << QPointF((b + 0.5) * bw, mid - std::max(-1.0, std::min(1.0, v)) * h / 2);
     }
-    QColor ink(GEM_TEXT); ink.setAlphaF(0.18);
-    q.setPen(QPen(ink, 6)); q.drawPolyline(line);
-    q.setPen(QPen(QColor(GEM_TEXT), 1.5)); q.drawPolyline(line);
+    q.setPen(QPen(ink, 1.5)); q.drawPolyline(line);
   }
 };
 struct Knob : QSlider {
@@ -54,7 +53,6 @@ struct Knob : QSlider {
 int main(int argc, char **argv) {
   gemEnv();
   QApplication app(argc, argv);
-  gemTheme(app);
   EqUi ui;
   QWidget win; win.setWindowTitle("Gem EQ Linux"); win.setWindowIcon(QIcon::fromTheme("audio-card")); win.resize(860, 600);
   auto *root = new QVBoxLayout(&win);

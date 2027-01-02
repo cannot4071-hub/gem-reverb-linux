@@ -1,4 +1,4 @@
-#include "../gtkkit.hpp"
+#include "../style/gtkkit.hpp"
 #include "dj.hpp"
 
 static Dj *dj;
@@ -33,12 +33,11 @@ static void toggled(GtkToggleButton *b, gpointer which) {
 }
 int main(int argc, char **argv) {
   gtk_init(&argc, &argv);
-  gemTheme();
   Dj d; dj = &d;
   GtkWidget *win = gemWindow("Gem DJ Linux", 420, 300), *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12),
     *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   power = gtk_toggle_button_new_with_label("OFF");
-  gtk_style_context_add_class(gtk_widget_get_style_context(power), "power");
+  gtk_widget_set_size_request(power, -1, 64);
   rev = gtk_toggle_button_new_with_label("Gem Reverb");
   eqb = gtk_toggle_button_new_with_label("Gem EQ");
   dev = gtk_combo_box_text_new();

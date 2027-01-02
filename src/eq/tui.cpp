@@ -1,6 +1,6 @@
 #include <clocale>
 #include "editor.hpp"
-#include "../tuikit.hpp"
+#include "../style/tuikit.hpp"
 
 static const int TOP = 5;
 static int sel = 14, knobSel = 0;

@@ -1,7 +1,7 @@
 #include <gtk/gtk.h>
 #include "remote.hpp"
 #include "draw.h"
-#include "gtkkit.hpp"
+#include "style/gtkkit.hpp"
 static_assert(sizeof(std::atomic<float>) == sizeof(float), "draw.c reads the scope rings directly");
 
 static Remote *audio;
@@ -180,7 +180,6 @@ static gboolean watch(gpointer) {
 
 int main(int argc, char **argv) {
   gtk_init(&argc, &argv);
-  gemTheme();
   Remote a; audio = &a;
   GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL), *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_window_set_title(GTK_WINDOW(win), "Gem Reverb Linux");

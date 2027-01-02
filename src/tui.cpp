@@ -3,7 +3,7 @@
 #include <langinfo.h>
 #include <unistd.h>
 #include "remote.hpp" // before curses.h, whose names would clash with the standard headers
-#include "tuikit.hpp"
+#include "style/tuikit.hpp"
 
 // braille_avx2.S, braille_sse2.S
 typedef uint32_t braille_fn(const uint8_t *cells, wchar_t *out);

@@ -1,4 +1,4 @@
-#include "qtkit.hpp"
+#include "style/qtkit.hpp"
 #include "remote.hpp"
 #define DRAW_NO_CAIRO
 #include "draw.h"
@@ -89,9 +89,8 @@ struct ScopeWindow : QWidget {
 };
 
 int main(int argc, char **argv) {
-  if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
+  gemEnv();
   QApplication app(argc, argv);
-  gemTheme(app);
   Remote a;
   QWidget win; win.setWindowTitle("Gem Reverb Linux");
   win.setWindowIcon(QIcon::fromTheme("audio-card"));

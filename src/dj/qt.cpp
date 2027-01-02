@@ -1,16 +1,15 @@
-#include "../qtkit.hpp"
+#include "../style/qtkit.hpp"
 #include "dj.hpp"
 
 int main(int argc, char **argv) {
   gemEnv();
   QApplication app(argc, argv);
-  gemTheme(app);
   Dj dj;
   Live &m = *dj.link.m;
   QWidget win; win.setWindowTitle("Gem DJ Linux"); win.setWindowIcon(QIcon::fromTheme("audio-card")); win.resize(420, 300);
   auto *root = new QVBoxLayout(&win);
   auto *power = new QPushButton("OFF"), *rev = new QPushButton("Gem Reverb"), *eq = new QPushButton("Gem EQ"), *scan = new QPushButton("Rescan");
-  power->setObjectName("power");
+  power->setMinimumHeight(64);
   for (auto *b : {power, rev, eq}) b->setCheckable(true);
   auto *dev = new QComboBox;
   auto *status = new QLabel; status->setWordWrap(true);

@@ -1,6 +1,6 @@
 #include <clocale>
 #include "dj.hpp"
-#include "../tuikit.hpp"
+#include "../style/tuikit.hpp"
 
 int main() {
   std::setlocale(LC_ALL, "");

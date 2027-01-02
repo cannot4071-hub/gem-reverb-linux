@@ -1,4 +1,4 @@
-#include "../gtkkit.hpp"
+#include "../style/gtkkit.hpp"
 #include "editor.hpp"
 
 static EqUi *ui;
@@ -28,28 +28,30 @@ static void refill() {
 static gboolean draw(GtkWidget *w, cairo_t *c, gpointer) {
   double W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w), bw = W / EQ_BANDS,
          h = H - TOP - BOTTOM, mid = TOP + h / 2, r = ui->range();
-  unsigned col = ui->pan ? GEM_PAN : GEM_ACCENT;
-  gemColor(c, GEM_PANEL); cairo_paint(c);
+  GdkRGBA ink; GtkStyleContext *style = gtk_widget_get_style_context(w);
+  gtk_style_context_get_color(style, gtk_style_context_get_state(style), &ink);
+  auto shade = [&](double a) { cairo_set_source_rgba(c, ink.red, ink.green, ink.blue, ink.alpha * a); };
   cairo_set_line_width(c, 1);
-  for (int i = -2; i <= 2; i++) { gemColor(c, GEM_EDGE, i ? 0.6 : 1); cairo_move_to(c, 0, mid + i * h / 4); cairo_line_to(c, W, mid + i * h / 4); cairo_stroke(c); }
+  for (int i = -2; i <= 2; i++) { shade(i ? 0.15 : 0.4); cairo_move_to(c, 0, mid + i * h / 4); cairo_line_to(c, W, mid + i * h / 4); cairo_stroke(c); }
   cairo_set_font_size(c, 10);
   for (int b = 0; b < EQ_BANDS; b++) {
     double y = mid - ui->value(b) / r * h / 2, x = b * bw;
     int s = ui->stateOf(b);
-    gemColor(c, col, s == EQ_OFF ? 0.08 : 0.28); cairo_rectangle(c, x + 2, std::min(y, mid), bw - 4, std::fabs(y - mid)); cairo_fill(c);
-    gemColor(c, col, s == EQ_ON ? 1 : 0.4); cairo_rectangle(c, x + 2, y - 2, bw - 4, 4); cairo_fill(c);
-    gemColor(c, s == EQ_ON ? GEM_ACCENT : s == EQ_LOCKED ? GEM_PAN : GEM_EDGE); cairo_rectangle(c, x + bw / 2 - 5, 5, 10, 10); cairo_fill(c);
-    if (b % 3 == 2) { gemColor(c, GEM_TEXT, 0.7); cairo_move_to(c, x, H - 5); cairo_show_text(c, eqHz(b).c_str()); }
+    shade(s == EQ_OFF ? 0.05 : 0.2); cairo_rectangle(c, x + 2, std::min(y, mid), bw - 4, std::fabs(y - mid)); cairo_fill(c);
+    shade(s == EQ_ON ? 0.8 : 0.3); cairo_rectangle(c, x + 2, y - 2, bw - 4, 4); cairo_fill(c);
+    // band box: filled = on, crossed = locked, empty = off
+    shade(0.8); cairo_rectangle(c, x + bw / 2 - 5, 5, 10, 10);
+    if (s == EQ_ON) cairo_fill(c); else cairo_stroke(c);
+    if (s == EQ_LOCKED) { cairo_move_to(c, x + bw / 2 - 5, 5); cairo_rel_line_to(c, 10, 10); cairo_move_to(c, x + bw / 2 + 5, 5); cairo_rel_line_to(c, -10, 10); cairo_stroke(c); }
+    if (b % 3 == 2) { shade(0.7); cairo_move_to(c, x, H - 5); cairo_show_text(c, eqHz(b).c_str()); }
   }
-  EqTarget t = ui->target(); // the heard curve, with a glow
-  for (int pass = 0; pass < 2; pass++) {
-    gemColor(c, GEM_TEXT, pass ? 0.95 : 0.18); cairo_set_line_width(c, pass ? 1.5 : 6);
+  EqTarget t = ui->target(); // the heard curve
+  shade(1); cairo_set_line_width(c, 1.5);
     for (int b = 0; b < EQ_BANDS; b++) {
       double v = ui->pan ? (t.db[0][b] - t.db[1][b]) / -24 : std::max(t.db[0][b], t.db[1][b]) / EQ_RANGE;
       cairo_line_to(c, (b + 0.5) * bw, mid - std::max(-1.0, std::min(1.0, v)) * h / 2);
     }
-    cairo_stroke(c);
-  }
+  cairo_stroke(c);
   return TRUE;
 }
 static void point(double x, double y, bool start) {
@@ -87,7 +89,6 @@ static std::string chosen(bool save) {
 }
 int main(int argc, char **argv) {
   gtk_init(&argc, &argv);
-  gemTheme();
   EqUi u; ui = &u;
   GtkWidget *win = gemWindow("Gem EQ Linux", 860, 600), *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8),
     *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6), *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6),
