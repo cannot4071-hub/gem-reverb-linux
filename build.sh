@@ -15,6 +15,8 @@ done
 gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall $(pkg-config --cflags cairo) -c src/draw.c -o build/draw.o
 gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall -DDRAW_NO_CAIRO -c src/draw.c -o build/pixels.o
 for a in braille_sse2 braille_avx2 blend_sse2 blend_avx2; do gcc -c src/$a.S -o build/$a.o; done
+engine=
+for a in src/engine/*.S; do o=build/engine_$(basename $a .S).o; gcc -c $a -o $o; engine="$engine $o"; done
 
 for ui in gtk qt tui; do
   bin=gem-reverb-linux-$ui term=false title="Gem Reverb Linux"
@@ -32,7 +34,7 @@ for ui in gtk qt tui; do
     qt) extra="build/pixels.o $blend" ;;
     tui) extra="build/braille_sse2.o build/braille_avx2.o" ;;
   esac
-  g++ $FLAGS src/$ui.cpp $extra build/settings.o build/ab.o -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
+  g++ $FLAGS src/$ui.cpp $extra $engine build/settings.o build/ab.o -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
   if [ $ui = tui ]; then # same program; it picks the mode from the name it is run as
     ln -s gem-reverb $root/usr/bin/gem-osc
     ln -s gem-reverb $root/usr/bin/gem-oscillator

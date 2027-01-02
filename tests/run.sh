@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 export XDG_CONFIG_HOME=$(mktemp -d)
-g++ -std=c++17 -O2 -pthread -Wall tests/dsp.cpp -o /tmp/dsp $(pkg-config --cflags --libs alsa)
+g++ -std=c++17 -O2 -pthread -Wall tests/dsp.cpp src/engine/*.S -o /tmp/dsp $(pkg-config --cflags --libs alsa)
 /tmp/dsp
 sh tests/impl.sh
 mkdir -p shots

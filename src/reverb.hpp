@@ -1,7 +1,8 @@
 // The reverb engine, included by core.hpp. Works on a block at a time: input filters, early
-// reflections, allpasses, the 8-line delay network in SIMD, then gains and limiter.
+// reflections, allpasses, the 8-line delay network in hand-written SSE2/AVX2, then gains and limiter.
 // x86-64 builds carry a plain version and an AVX2+FMA one; the CPU picks at startup.
 #pragma once
+#include "engine/kernels.h"
 
 typedef float v4 __attribute__((vector_size(16)));
 typedef float v8 __attribute__((vector_size(32)));
@@ -23,20 +24,8 @@ struct ReverbState {
   Taps from, to;
 };
 
-/* run `stmt` for f in 0..n-1 over a ring, in straight (vectorisable) pieces: p[j] is the sample */
-#define RUNS(buf, mask, start, stmt) do { for (int f0 = 0; f0 < n;) { unsigned r = ((start) + f0) & (mask); int c = n - f0; \
-  if (c > (int)((mask) + 1 - r)) { c = (mask) + 1 - r; } const float *p = &(buf)[r]; \
-  _Pragma("GCC ivdep") for (int j = 0; j < c; j++) { int f = f0 + j; stmt; } f0 += c; } } while (0)
 #define EARLY(T, at, a, b, c) do { a = 0; b = 0; for (int i = 0; i < 8; i++) { float k = (0.6f - 0.06f * i) * 0.6f; \
   a += s->pre[((at) + 1 - (T).l[i]) & PM] * k; b += s->pre[((at) + 1 - (T).r[i]) & PM] * (i & 1 ? -k : k); } c = s->pre[((at) + 1 - (T).pd) & PM]; } while (0)
-/* 4 neighbouring samples from each of 4 lines, then transpose to e, c, p, a */
-#define LOAD4(off) do { v4 m0, m1, m2, m3; \
-  memcpy(&m0, &s->fdn[off+0][(at - k[off+0] - 2) & LM], 16); memcpy(&m1, &s->fdn[off+1][(at - k[off+1] - 2) & LM], 16); \
-  memcpy(&m2, &s->fdn[off+2][(at - k[off+2] - 2) & LM], 16); memcpy(&m3, &s->fdn[off+3][(at - k[off+3] - 2) & LM], 16); \
-  v4 t0 = SHUF2(m0, m1, 0,4,1,5), t1 = SHUF2(m0, m1, 2,6,3,7), t2 = SHUF2(m2, m3, 0,4,1,5), t3 = SHUF2(m2, m3, 2,6,3,7); \
-  v4 ee = SHUF2(t0, t2, 0,1,4,5), cc = SHUF2(t0, t2, 2,3,6,7), pp = SHUF2(t1, t3, 0,1,4,5), aa = SHUF2(t1, t3, 2,3,6,7); \
-  for (int j = 0; j < 4; j++) { e[off+j] = ee[j]; c[off+j] = cc[j]; p[off+j] = pp[j]; a[off+j] = aa[j]; } } while (0)
-#define SHUF2(x,y,a,b,c,d) __builtin_shuffle(x, y, (i4){a,b,c,d})
 #define SHUF8(x,...) __builtin_shuffle(x, (i8){__VA_ARGS__})
 
 static inline float coef(float hz) { return 1 - std::exp(-6.2831853f * hz / 48000); }
@@ -74,16 +63,22 @@ CLONES static void reverbRun(ReverbState *s, float *__restrict io, int n, const 
       s->pre[(w + f) & PM] = x;
     }
     s->lp0 = lp0; s->lp1 = lp1; s->hp0 = hp0; s->hp1 = hp1; }
-  /* 2: early reflections, one tap at a time over the whole block */
+  /* 2: early reflections, all 8 taps in one pass (Assembly); C only splits at ring wraps */
   if (s->fade >= 1) {
-    for (int f = 0; f < n; f++) el[f] = er[f] = 0;
-    for (int i = 0; i < 8; i++) {
-      const float k = (0.6f - 0.06f * i) * 0.6f, kr = i & 1 ? -k : k;
-      RUNS(s->pre, PM, w + 1 - s->to.l[i], el[f] += p[j] * k);
-      RUNS(s->pre, PM, w + 1 - s->to.r[i], er[f] += p[j] * kr);
+    float *const dst[2] = {el, er};
+    for (int side = 0; side < 2; side++) {
+      const unsigned *tap = side ? s->to.r : s->to.l;
+      float gain8[8];
+      for (int i = 0; i < 8; i++) { float k = (0.6f - 0.06f * i) * 0.6f; gain8[i] = side && (i & 1) ? -k : k; }
+      for (int f = 0; f < n;) {
+        const float *src[8]; int c = n - f;
+        for (int i = 0; i < 8; i++) { unsigned r = (w + f + 1 - tap[i]) & PM; src[i] = &s->pre[r]; c = std::min<int>(c, PM + 1 - r); }
+        (rvAvx2 ? early_avx2 : early_sse2)(dst[side] + f, src, gain8, c);
+        f += c;
+      }
     }
-    RUNS(s->pre, PM, w + 1 - s->to.pd, d[f] = p[j]);
-  } else for (int f = 0; f < n; f++) {
+    for (int f = 0; f < n; f++) d[f] = s->pre[(w + f + 1 - s->to.pd) & PM];
+  } else for (int f = 0; f < n; f++) { // crossfade after a size or pre-delay change (rare)
     float a, b, c; EARLY(s->to, w + f, a, b, c);
     if (s->fade < 1) { float a0, b0, c0; EARLY(s->from, w + f, a0, b0, c0);
       a = a0 + s->fade * (a - a0); b = b0 + s->fade * (b - b0); c = c0 + s->fade * (c - c0); s->fade += 1.f / 1024; }
@@ -98,42 +93,41 @@ CLONES static void reverbRun(ReverbState *s, float *__restrict io, int n, const 
       if (c > (int)apl[i]) c = apl[i];
       if (c > (int)(LM + 1 - wi)) c = LM + 1 - wi;
       if (c > (int)(LM + 1 - ri)) c = LM + 1 - ri;
-      float *out = &s->ap[i][wi], *dd = &d[f]; const float *in = &s->ap[i][ri];
-      _Pragma("GCC ivdep") for (int j = 0; j < c; j++) { float z = in[j], y = dd[j] - diff * z; out[j] = y; dd[j] = z + diff * y; }
+      (rvAvx2 ? allpass_avx2 : allpass_sse2)(&d[f], &s->ap[i][wi], &s->ap[i][ri], c, diff);
       f += c;
     }
   /* 4: delay network, 8 lines at once */
   float wl[256], wr[256];
-  const v8 alt = {1,-1,1,-1,1,-1,1,-1}, two = {1,1,-1,-1,1,1,-1,-1}, four = {1,1,1,1,-1,-1,-1,-1}, sgn = {1,-1,-1,1,-1,-1,1,-1};
-  for (int f = 0; f < n; f++) {
-    const unsigned at = w + f;
-    len += step;
-    v8 o;
-    if (__builtin_expect(freeze, 0)) {
+  if (__builtin_expect(!freeze, 1)) {
+    FdnArgs q;
+    for (int i = 0; i < 8; i++) { q.len[i] = len[i]; q.step[i] = step[i]; q.lo[i] = lo[i]; q.hf[i] = hf[i]; q.gl[i] = gl[i]; q.gh[i] = gh[i]; }
+    q.ax = ax; q.ad = ad; q.fdn = &s->fdn[0][0]; q.d = d; q.wl = wl; q.wr = wr; q.w = w; q.n = n;
+    (rvAvx2 ? fdn_avx2 : fdn_sse2)(&q);
+    for (int i = 0; i < 8; i++) { s->len[i] = q.len[i]; s->lo[i] = q.lo[i]; s->hf[i] = q.hf[i]; }
+  } else { // frozen tail: no input, no filtering
+    const v8 alt = {1,-1,1,-1,1,-1,1,-1}, two = {1,1,-1,-1,1,1,-1,-1}, four = {1,1,1,1,-1,-1,-1,-1};
+    for (int f = 0; f < n; f++) {
+      const unsigned at = w + f;
+      len += step;
+      v8 o;
       for (int i = 0; i < 8; i++) o[i] = s->fdn[i][(at - (unsigned)lroundf(len[i])) & LM];
-    } else {
-      const i8 k = __builtin_convertvector(len, i8);
-      const v8 u = len - __builtin_convertvector(k, v8);
-      v8 e, c, p, a;
-      LOAD4(0); LOAD4(4);
-      o = p + 0.5f * u * (c - a + u * (2*a - 5*p + 4*c - e + u * (3*(p - c) + e - a)));
-      lo += ax * (o - lo); o = gl * lo + gh * (o - lo); hf += ad * (o - hf); o = hf;
+      const v8 l = o * alt, r = o * two;
+      wl[f] = l[0] + l[1] + l[2] + l[3] + l[4] + l[5] + l[6] + l[7];
+      wr[f] = r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7];
+      o = SHUF8(o, 1,0,3,2,5,4,7,6) + o * alt;
+      o = SHUF8(o, 2,3,0,1,6,7,4,5) + o * two;
+      o = SHUF8(o, 4,5,6,7,0,1,2,3) + o * four;
+      const v8 put = o * 0.35355339f; // no input while frozen
+      const unsigned wi = at & LM;
+      for (int i = 0; i < 8; i++) s->fdn[i][wi] = put[i];
+      if (__builtin_expect(wi < 3, 0)) for (int i = 0; i < 8; i++) s->fdn[i][wi + LM + 1] = put[i];
     }
-    const v8 l = o * alt, r = o * two;
-    wl[f] = l[0] + l[1] + l[2] + l[3] + l[4] + l[5] + l[6] + l[7];
-    wr[f] = r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7];
-    o = SHUF8(o, 1,0,3,2,5,4,7,6) + o * alt;
-    o = SHUF8(o, 2,3,0,1,6,7,4,5) + o * two;
-    o = SHUF8(o, 4,5,6,7,0,1,2,3) + o * four;
-    const v8 put = o * 0.35355339f + sgn * (freeze ? 0 : d[f] * 0.35f);
-    const unsigned wi = at & LM;
-    for (int i = 0; i < 8; i++) s->fdn[i][wi] = put[i];
-    if (__builtin_expect(wi < 3, 0)) for (int i = 0; i < 8; i++) s->fdn[i][wi + LM + 1] = put[i];
   }
-  for (int i = 0; i < 8; i++) { s->len[i] = len[i]; s->lo[i] = lo[i]; s->hf[i] = hf[i]; }
   /* 5: gains, ducking, width, limiter */
   { v4 g = {s->g[0], s->g[1], s->g[2], s->g[3]}; const v4 wv = {want[0], want[1], want[2], want[3]};
     float env = s->env, lim = s->lim;
+    float in[512], dryT[512], wetT[512];
+    if (sc) memcpy(in, io, n * 2 * sizeof(float));
     for (int f = 0; f < n; f++) {
       const float L = io[2*f], R = io[2*f+1];
       g += 0.002f * (wv - g);
@@ -146,14 +140,9 @@ CLONES static void reverbRun(ReverbState *s, float *__restrict io, int n, const 
       const float top = std::max<float>(fabsf(a), fabsf(b)), need = top > 0.999f ? 0.999f / top : 1;
       lim = need < lim ? need : lim + 0.0002f * (need - lim);
       io[2*f] = a * lim; io[2*f+1] = b * lim;
-      if (sc) {
-        sc->add(0, g[0] * L, g[0] * R); sc->add(1, mid + side, mid - side); sc->add(2, io[2*f], io[2*f+1]);
-        // Any non-zero input sample is audio. The reverb tail counts until it is smaller
-        // than one step of a 24-bit sound card, which is when nothing comes out any more.
-        const float step24 = 1.f / 8388608;
-        sc->tick(L != 0 || R != 0 || std::fabs(io[2*f]) >= step24 || std::fabs(io[2*f+1]) >= step24);
-      }
+      if (sc) { dryT[2*f] = g[0] * L; dryT[2*f+1] = g[0] * R; wetT[2*f] = mid + side; wetT[2*f+1] = mid - side; }
     }
+    if (sc) { const float *const trace[3] = {dryT, wetT, io}; sc->block(trace, in, n); }
     for (int i = 0; i < 4; i++) s->g[i] = g[i];
     s->env = env; s->lim = lim; }
   s->w = w + n;
@@ -171,8 +160,5 @@ public:
 #undef PM
 #undef LM
 #undef CLONES
-#undef RUNS
 #undef EARLY
-#undef LOAD4
-#undef SHUF2
 #undef SHUF8

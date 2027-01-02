@@ -177,6 +177,26 @@ struct Scope {
   void tick(bool audio) {
     heard = heard || audio;
     if (++count < PER) return;
+    column();
+  }
+  // Same result as add() and tick() per frame, but in vectorised runs up to each column end.
+  // trace: dry, wet, mix as interleaved stereo; in: the untouched input
+  void block(const float *const trace[3], const float *in, int n) {
+    for (int f = 0; f < n;) {
+      const int c = std::min(n - f, PER - count);
+      for (int t = 0; t < 3; t++) {
+        float a = mn[t], b = mx[t]; const float *x = trace[t] + 2 * f;
+        for (int j = 0; j < 2 * c; j++) { a = std::min(a, x[j]); b = std::max(b, x[j]); }
+        mn[t] = a; mx[t] = b;
+      }
+      float dry = 0, wet = 0;
+      for (int j = 2 * f; j < 2 * (f + c); j++) { dry = std::max(dry, std::fabs(in[j])); wet = std::max(wet, std::fabs(trace[2][j])); }
+      heard = heard || dry > 0 || wet >= 1.f / 8388608;
+      f += c; count += c;
+      if (count >= PER) column();
+    }
+  }
+  void column() {
     quiet = heard ? 0 : std::min(quiet + 1, HOLD);
     if (quiet < HOLD) {
       unsigned c = pos % RING;
@@ -256,7 +276,11 @@ struct ScopeClock {
   }
 };
 
+#ifdef GEM_REFERENCE_ENGINE // tests/latency.sh compares against the C++ engine
+#include "../tests/reference/reverb.hpp"
+#else
 #include "reverb.hpp"
+#endif
 
 inline std::vector<std::string> outputs() {
   std::vector<std::string> r; void **h;
@@ -295,7 +319,7 @@ inline bool route() {
   if (!f) return false;
   fputs("pcm.!gemloop { type dmix ipc_key 5138001\n"
         "  slave { pcm \"hw:CARD=Loopback,DEV=0,SUBDEV=0\" format S32_LE rate 48000 channels 2\n"
-        "    period_size 512 buffer_size 2048 } }\n"
+        "    period_size 420 buffer_size 1680 } }\n"
         "pcm.!default { type plug slave.pcm \"gemloop\" }\n", f);
   if (fclose(f) || symlink(file.c_str(), link.c_str())) { unlink(file.c_str()); return false; }
   strcpy(routeLink, link.c_str()); strcpy(routeFile, file.c_str());
