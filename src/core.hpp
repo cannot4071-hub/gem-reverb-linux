@@ -225,11 +225,7 @@ struct ScopeClock {
   }
 };
 
-#ifdef GEM_REFERENCE_ENGINE // tests/latency.sh compares against the C++ engine
-#include "../tests/reference/reverb.hpp"
-#else
 #include "reverb.hpp"
-#endif
 
 inline std::vector<std::string> outputs() {
   std::vector<std::string> r; void **h;

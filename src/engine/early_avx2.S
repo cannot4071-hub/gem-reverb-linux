@@ -1,66 +1,75 @@
-// rdi dst, rsi src[8], rdx gain[8], rcx n. Generated layout: one pass over all 8 taps.
+// Early reflections, AVX2+FMA: dst[j] = sum over 8 taps of src[t][j] * gain[t]
+// void early_avx2(float *dst, const float *const *src, const float *gain, long n)
+//   rdi = dst, rsi = src, rdx = gain, rcx = n. rsi becomes the index j.
+
+// one line per tap: source pointer register, tap number, gain register number
+.macro EACH_TAP op
+    \op %rax, 0, 8
+    \op %r8,  1, 9
+    \op %r9,  2, 10
+    \op %r10, 3, 11
+    \op %r11, 4, 12
+    \op %rbx, 5, 13
+    \op %r12, 6, 14
+    \op %r13, 7, 15
+.endm
+
+.macro LOAD_TAP ptr, t, g
+    mov     8*\t(%rsi), \ptr
+    vbroadcastss 4*\t(%rdx), %ymm\g
+.endm
+
+// ymm0 / xmm0 accumulates; tap 0 starts the sum, the rest are fused into it
+.macro VECTOR ptr, t, g
+    .if \t == 0
+    vmulps      (\ptr,%rsi,4), %ymm\g, %ymm0
+    .else
+    vfmadd231ps (\ptr,%rsi,4), %ymm\g, %ymm0
+    .endif
+.endm
+
+.macro SCALAR ptr, t, g
+    .if \t == 0
+    vmulss      (\ptr,%rsi,4), %xmm\g, %xmm0
+    .else
+    vfmadd231ss (\ptr,%rsi,4), %xmm\g, %xmm0
+    .endif
+.endm
+
     .text
     .globl early_avx2
     .type early_avx2,@function
     .p2align 5
 early_avx2:
-    push %rbx
-    push %r12
-    push %r13
-    mov 0(%rsi), %rax
-    vbroadcastss 0(%rdx), %ymm8
-    mov 8(%rsi), %r8
-    vbroadcastss 4(%rdx), %ymm9
-    mov 16(%rsi), %r9
-    vbroadcastss 8(%rdx), %ymm10
-    mov 24(%rsi), %r10
-    vbroadcastss 12(%rdx), %ymm11
-    mov 32(%rsi), %r11
-    vbroadcastss 16(%rdx), %ymm12
-    mov 40(%rsi), %rbx
-    vbroadcastss 20(%rdx), %ymm13
-    mov 48(%rsi), %r12
-    vbroadcastss 24(%rdx), %ymm14
-    mov 56(%rsi), %r13
-    vbroadcastss 28(%rdx), %ymm15
-    xor %esi, %esi
-    mov %rcx, %rdx
-    and $-8, %rdx
-    jz 2f
+    push    %rbx
+    push    %r12
+    push    %r13
+    EACH_TAP LOAD_TAP
+    xor     %esi, %esi
+    mov     %rcx, %rdx
+    and     $-8, %rdx                  // frames handled 8 at a time
+    jz      .Ltail
     .p2align 4
-1:
-    vmulps (%rax,%rsi,4), %ymm8, %ymm0
-    vfmadd231ps (%r8,%rsi,4), %ymm9, %ymm0
-    vfmadd231ps (%r9,%rsi,4), %ymm10, %ymm0
-    vfmadd231ps (%r10,%rsi,4), %ymm11, %ymm0
-    vfmadd231ps (%r11,%rsi,4), %ymm12, %ymm0
-    vfmadd231ps (%rbx,%rsi,4), %ymm13, %ymm0
-    vfmadd231ps (%r12,%rsi,4), %ymm14, %ymm0
-    vfmadd231ps (%r13,%rsi,4), %ymm15, %ymm0
+.Lvector:
+    EACH_TAP VECTOR
     vmovups %ymm0, (%rdi,%rsi,4)
-    add $8, %rsi
-    cmp %rdx, %rsi
-    jb 1b
-2:  cmp %rcx, %rsi
-    jae 4f
-3:
-    vmulss (%rax,%rsi,4), %xmm8, %xmm0
-    vfmadd231ss (%r8,%rsi,4), %xmm9, %xmm0
-    vfmadd231ss (%r9,%rsi,4), %xmm10, %xmm0
-    vfmadd231ss (%r10,%rsi,4), %xmm11, %xmm0
-    vfmadd231ss (%r11,%rsi,4), %xmm12, %xmm0
-    vfmadd231ss (%rbx,%rsi,4), %xmm13, %xmm0
-    vfmadd231ss (%r12,%rsi,4), %xmm14, %xmm0
-    vfmadd231ss (%r13,%rsi,4), %xmm15, %xmm0
-    vmovss %xmm0, (%rdi,%rsi,4)
-    inc %rsi
-    cmp %rcx, %rsi
-    jb 3b
-4:
+    add     $8, %rsi
+    cmp     %rdx, %rsi
+    jb      .Lvector
+.Ltail:
+    cmp     %rcx, %rsi
+    jae     .Ldone
+.Lscalar:
+    EACH_TAP SCALAR
+    vmovss  %xmm0, (%rdi,%rsi,4)
+    inc     %rsi
+    cmp     %rcx, %rsi
+    jb      .Lscalar
+.Ldone:
     vzeroupper
-    pop %r13
-    pop %r12
-    pop %rbx
+    pop     %r13
+    pop     %r12
+    pop     %rbx
     ret
     .size early_avx2,.-early_avx2
     .section .note.GNU-stack,"",@progbits

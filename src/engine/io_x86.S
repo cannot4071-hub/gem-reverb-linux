@@ -12,7 +12,9 @@
         addss   %xmm15, \y
 .endm
 
-/* input(pre, io, n, w, st, side, ahc, alc) */
+/* input(pre, io, n, w, st, side, ahc, alc)
+   rdi = pre, rsi = io, rdx = n, ecx = w, r8 = st, r9d = side, xmm0 = ahc, xmm1 = alc
+   xmm2 = 1 - ahc, xmm3 = 1 - alc, xmm4..7 = lp0 lp1 hp0 hp1 */
 .macro INPUT name, pole
         .globl  \name
         .type   \name, @function
@@ -24,21 +26,19 @@
         subss   %xmm0, %xmm2            /* 1 - ahc */
         movss   .Lone(%rip), %xmm3
         subss   %xmm1, %xmm3            /* 1 - alc */
-        movss   .Lhalf(%rip), %xmm8
-        movaps  %xmm8, %xmm9
+        movaps  .Lmid(%rip), %xmm8      /* L, R gains: mid = L + R */
         test    %r9d, %r9d
         jz      1f
-        xorps   .Lsign(%rip), %xmm9     /* side: L - R */
+        movaps  .Lside(%rip), %xmm8     /* side = L - R */
 1:      movss   (%r8), %xmm4
         movss   4(%r8), %xmm5
         movss   8(%r8), %xmm6
         movss   12(%r8), %xmm7
         .p2align 4
-2:      movss   (%rsi), %xmm10
-        movss   4(%rsi), %xmm11
-        mulss   %xmm8, %xmm10
-        mulss   %xmm9, %xmm11
-        addss   %xmm11, %xmm10
+2:      movq    (%rsi), %xmm10          /* L R */
+        mulps   %xmm8, %xmm10
+        pshufd  $0x55, %xmm10, %xmm11
+        addss   %xmm11, %xmm10          /* mono input */
         \pole   %xmm4, %xmm10, %xmm0, %xmm2
         \pole   %xmm5, %xmm4, %xmm0, %xmm2
         \pole   %xmm6, %xmm5, %xmm1, %xmm3
@@ -66,15 +66,16 @@
         pshufd  $(\i * 0x55), \src, \dst
 .endm
 
-/* out(OutArgs *) */
-.macro OUT name
-        .globl  \name
-        .type   \name, @function
+/* out(OutArgs *) : rdi = args, layout fixed by static_assert in kernels.h
+   rcx = n, rax = frame, rsi = io, rdx/r8 = early L/R, r9/r10 = tail L/R, r11 = dry, rbx = wet
+   xmm0 = gains (dry, early, tail, width), xmm1 = gain targets * 0.002, xmm2 = env, xmm3 = limiter */
+        .globl  out_sse2
+        .type   out_sse2, @function
         .p2align 4
-\name:
+out_sse2:
         movslq  44(%rdi), %rcx
         test    %rcx, %rcx
-        jle     4f
+        jle     .Lout_done
         push    %rbx
         mov     48(%rdi), %rsi
         mov     56(%rdi), %rdx
@@ -90,8 +91,11 @@
         movss   36(%rdi), %xmm3         /* lim */
         xor     %eax, %eax
         .p2align 4
-1:      mulps   .Lkeep(%rip), %xmm0
+.Lout_frame:
+        /* gain smoothing */
+        mulps   .Lkeep(%rip), %xmm0
         addps   %xmm1, %xmm0
+        /* ducking envelope follows the input peak */
         movq    (%rsi,%rax,8), %xmm4    /* L R */
         movaps  %xmm4, %xmm5
         andps   .Labs(%rip), %xmm5
@@ -112,6 +116,7 @@
         movss   .Lone(%rip), %xmm6
         subss   %xmm5, %xmm6            /* duck */
         shufps  $0, %xmm6, %xmm6
+        /* early + tail, then width */
         movss   (%rdx,%rax,4), %xmm7
         movss   (%r8,%rax,4), %xmm8
         unpcklps %xmm8, %xmm7           /* early L R */
@@ -138,17 +143,19 @@
         mulps   %xmm8, %xmm4            /* dry */
         movq    %xmm4, (%r11,%rax,8)
         movq    %xmm7, (%rbx,%rax,8)
-        addps   %xmm7, %xmm4
+        addps   %xmm7, %xmm4            /* mix */
+        /* limiter: instant attack, slow release */
         movaps  %xmm4, %xmm5
         andps   .Labs(%rip), %xmm5
         pshufd  $0x55, %xmm5, %xmm6
         maxss   %xmm6, %xmm5            /* top */
         movss   .Lone(%rip), %xmm6      /* need */
         comiss  .Lceil(%rip), %xmm5
-        jbe     2f
+        jbe     .Lout_limit
         movss   .Lceil(%rip), %xmm6
         divss   %xmm5, %xmm6
-2:      movaps  %xmm6, %xmm5
+.Lout_limit:
+        movaps  %xmm6, %xmm5
         subss   %xmm3, %xmm5
         mulss   .Lrel(%rip), %xmm5
         addss   %xmm5, %xmm3
@@ -158,22 +165,22 @@
         movq    %xmm4, (%rsi,%rax,8)
         inc     %rax
         cmp     %rcx, %rax
-        jl      1b
+        jl      .Lout_frame
         movups  %xmm0, (%rdi)
         movss   %xmm2, 32(%rdi)
         movss   %xmm3, 36(%rdi)
         pop     %rbx
-4:      ret
-        .size   \name, . - \name
-.endm
-        OUT     out_sse2
+.Lout_done:
+        ret
+        .size   out_sse2, . - out_sse2
         .globl  out_avx2
         .set    out_avx2, out_sse2     /* the feedback chains are serial: wider registers gain nothing */
 
         .section .rodata
         .p2align 4
 .Labs:  .long   0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff
-.Lsign: .long   0x80000000, 0, 0, 0
+.Lmid:  .float  0.5, 0.5, 0, 0
+.Lside: .float  0.5, -0.5, 0, 0
 .Lglide: .float 0.002, 0.002, 0.002, 0.002
 .Lkeep: .float  0.998, 0.998, 0.998, 0.998
 .Lhalf: .float  0.5, 0.5, 0.5, 0.5

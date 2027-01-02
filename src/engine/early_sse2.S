@@ -1,103 +1,81 @@
-// rdi dst, rsi src[8], rdx gain[8], rcx n. Generated layout: one pass over all 8 taps.
+// Early reflections, SSE2: dst[j] = sum over 8 taps of src[t][j] * gain[t]
+// void early_sse2(float *dst, const float *const *src, const float *gain, long n)
+//   rdi = dst, rsi = src, rdx = gain, rcx = n. rsi becomes the index j.
+
+// one line per tap: source pointer register, tap number, gain register number
+.macro EACH_TAP op
+    \op %rax, 0, 8
+    \op %r8,  1, 9
+    \op %r9,  2, 10
+    \op %r10, 3, 11
+    \op %r11, 4, 12
+    \op %rbx, 5, 13
+    \op %r12, 6, 14
+    \op %r13, 7, 15
+.endm
+
+.macro LOAD_TAP ptr, t, g
+    mov     8*\t(%rsi), \ptr
+    movss   4*\t(%rdx), %xmm\g
+    shufps  $0, %xmm\g, %xmm\g
+.endm
+
+// xmm0 accumulates; tap 0 starts the sum, the rest are added to it
+.macro VECTOR ptr, t, g
+    .if \t == 0
+    movups  (\ptr,%rsi,4), %xmm0
+    mulps   %xmm\g, %xmm0
+    .else
+    movups  (\ptr,%rsi,4), %xmm1
+    mulps   %xmm\g, %xmm1
+    addps   %xmm1, %xmm0
+    .endif
+.endm
+
+.macro SCALAR ptr, t, g
+    .if \t == 0
+    movss   (\ptr,%rsi,4), %xmm0
+    mulss   %xmm\g, %xmm0
+    .else
+    movss   (\ptr,%rsi,4), %xmm1
+    mulss   %xmm\g, %xmm1
+    addss   %xmm1, %xmm0
+    .endif
+.endm
+
     .text
     .globl early_sse2
     .type early_sse2,@function
     .p2align 5
 early_sse2:
-    push %rbx
-    push %r12
-    push %r13
-    mov 0(%rsi), %rax
-    movss 0(%rdx), %xmm8
-    shufps $0, %xmm8, %xmm8
-    mov 8(%rsi), %r8
-    movss 4(%rdx), %xmm9
-    shufps $0, %xmm9, %xmm9
-    mov 16(%rsi), %r9
-    movss 8(%rdx), %xmm10
-    shufps $0, %xmm10, %xmm10
-    mov 24(%rsi), %r10
-    movss 12(%rdx), %xmm11
-    shufps $0, %xmm11, %xmm11
-    mov 32(%rsi), %r11
-    movss 16(%rdx), %xmm12
-    shufps $0, %xmm12, %xmm12
-    mov 40(%rsi), %rbx
-    movss 20(%rdx), %xmm13
-    shufps $0, %xmm13, %xmm13
-    mov 48(%rsi), %r12
-    movss 24(%rdx), %xmm14
-    shufps $0, %xmm14, %xmm14
-    mov 56(%rsi), %r13
-    movss 28(%rdx), %xmm15
-    shufps $0, %xmm15, %xmm15
-    xor %esi, %esi
-    mov %rcx, %rdx
-    and $-4, %rdx
-    jz 2f
+    push    %rbx
+    push    %r12
+    push    %r13
+    EACH_TAP LOAD_TAP
+    xor     %esi, %esi
+    mov     %rcx, %rdx
+    and     $-4, %rdx                  // frames handled 4 at a time
+    jz      .Ltail
     .p2align 4
-1:
-    movups (%rax,%rsi,4), %xmm0
-    mulps %xmm8, %xmm0
-    movups (%r8,%rsi,4), %xmm1
-    mulps %xmm9, %xmm1
-    addps %xmm1, %xmm0
-    movups (%r9,%rsi,4), %xmm1
-    mulps %xmm10, %xmm1
-    addps %xmm1, %xmm0
-    movups (%r10,%rsi,4), %xmm1
-    mulps %xmm11, %xmm1
-    addps %xmm1, %xmm0
-    movups (%r11,%rsi,4), %xmm1
-    mulps %xmm12, %xmm1
-    addps %xmm1, %xmm0
-    movups (%rbx,%rsi,4), %xmm1
-    mulps %xmm13, %xmm1
-    addps %xmm1, %xmm0
-    movups (%r12,%rsi,4), %xmm1
-    mulps %xmm14, %xmm1
-    addps %xmm1, %xmm0
-    movups (%r13,%rsi,4), %xmm1
-    mulps %xmm15, %xmm1
-    addps %xmm1, %xmm0
-    movups %xmm0, (%rdi,%rsi,4)
-    add $4, %rsi
-    cmp %rdx, %rsi
-    jb 1b
-2:  cmp %rcx, %rsi
-    jae 4f
-3:
-    movss (%rax,%rsi,4), %xmm0
-    mulss %xmm8, %xmm0
-    movss (%r8,%rsi,4), %xmm1
-    mulss %xmm9, %xmm1
-    addss %xmm1, %xmm0
-    movss (%r9,%rsi,4), %xmm1
-    mulss %xmm10, %xmm1
-    addss %xmm1, %xmm0
-    movss (%r10,%rsi,4), %xmm1
-    mulss %xmm11, %xmm1
-    addss %xmm1, %xmm0
-    movss (%r11,%rsi,4), %xmm1
-    mulss %xmm12, %xmm1
-    addss %xmm1, %xmm0
-    movss (%rbx,%rsi,4), %xmm1
-    mulss %xmm13, %xmm1
-    addss %xmm1, %xmm0
-    movss (%r12,%rsi,4), %xmm1
-    mulss %xmm14, %xmm1
-    addss %xmm1, %xmm0
-    movss (%r13,%rsi,4), %xmm1
-    mulss %xmm15, %xmm1
-    addss %xmm1, %xmm0
-    movss %xmm0, (%rdi,%rsi,4)
-    inc %rsi
-    cmp %rcx, %rsi
-    jb 3b
-4:
-    pop %r13
-    pop %r12
-    pop %rbx
+.Lvector:
+    EACH_TAP VECTOR
+    movups  %xmm0, (%rdi,%rsi,4)
+    add     $4, %rsi
+    cmp     %rdx, %rsi
+    jb      .Lvector
+.Ltail:
+    cmp     %rcx, %rsi
+    jae     .Ldone
+.Lscalar:
+    EACH_TAP SCALAR
+    movss   %xmm0, (%rdi,%rsi,4)
+    inc     %rsi
+    cmp     %rcx, %rsi
+    jb      .Lscalar
+.Ldone:
+    pop     %r13
+    pop     %r12
+    pop     %rbx
     ret
     .size early_sse2,.-early_sse2
     .section .note.GNU-stack,"",@progbits

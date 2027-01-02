@@ -1,4 +1,4 @@
-// Built twice by latency.sh: with the old C++ engine and with the Assembly one.
+// Built by latency.sh, once per source tree being measured.
 //   latency run OUT.f32 [sse2]   process a fixed signal, save it, print timings
 //   latency cmp OLD NEW          how close two outputs are
 #include "core.hpp"
@@ -14,9 +14,7 @@ int main(int argc, char **argv) {
     printf("similarity %.4f%%  (largest sample difference %.6f)\n", 100 * (1 - std::sqrt(diff / ref)), worst);
     return 0;
   }
-#ifndef GEM_REFERENCE_ENGINE
   if (argc > 3) rvAvx2 = false;
-#endif
   __builtin_ia32_ldmxcsr(__builtin_ia32_stmxcsr() | 0x8040);
   std::ofstream out(argv[2], std::ios::binary);
   std::vector<double> us;
@@ -35,7 +33,5 @@ int main(int argc, char **argv) {
   std::sort(us.begin(), us.end());
   double sum = 0; for (double u : us) sum += u;
   double mean = sum / us.size(), worst = us[us.size() * 999 / 1000];
-  // From the app's settings (calculated, not measured): route period 420 + input period 256 + queued output 768
-  double buffered = (420 + 256 + 768) / 48.0;
-  printf("engine per block: mean %.2f us, 99.9%% %.2f us | approx. latency %.3f ms\n", mean, worst, buffered + mean / 1000);
+  printf("engine per block: mean %.2f us, 99.9%% %.2f us\n", mean, worst);
 }
