@@ -54,15 +54,10 @@ CLONES static void reverbRun(ReverbState *s, float *__restrict io, int n, const 
   if (!s->to.pd) s->to = t; else if (s->fade >= 1 && memcmp(&t, &s->to, sizeof t)) { s->from = s->to; s->to = t; s->fade = 0; }
   const unsigned w = s->w;
   float el[256], er[256], d[256];
-  /* 1: input filters into the pre-delay */
-  { float lp0 = s->lp0, lp1 = s->lp1, hp0 = s->hp0, hp1 = s->hp1; const int sidein = v[17] > 0.5f;
-    for (int f = 0; f < n; f++) {
-      float x = 0.5f * (sidein ? io[2*f] - io[2*f+1] : io[2*f] + io[2*f+1]);
-      lp0 += ahc * (x - lp0); lp1 += ahc * (lp0 - lp1); x = lp1;
-      hp0 += alc * (x - hp0); x -= hp0; hp1 += alc * (x - hp1); x -= hp1;
-      s->pre[(w + f) & PM] = x;
-    }
-    s->lp0 = lp0; s->lp1 = lp1; s->hp0 = hp0; s->hp1 = hp1; }
+  /* 1: input filters into the pre-delay (Assembly) */
+  { float st[4] = {s->lp0, s->lp1, s->hp0, s->hp1};
+    (rvAvx2 ? input_avx2 : input_sse2)(s->pre, io, n, w, st, v[17] > 0.5f, ahc, alc);
+    s->lp0 = st[0]; s->lp1 = st[1]; s->hp0 = st[2]; s->hp1 = st[3]; }
   /* 2: early reflections, all 8 taps in one pass (Assembly); C only splits at ring wraps */
   if (s->fade >= 1) {
     float *const dst[2] = {el, er};
@@ -123,28 +118,15 @@ CLONES static void reverbRun(ReverbState *s, float *__restrict io, int n, const 
       if (__builtin_expect(wi < 3, 0)) for (int i = 0; i < 8; i++) s->fdn[i][wi + LM + 1] = put[i];
     }
   }
-  /* 5: gains, ducking, width, limiter */
-  { v4 g = {s->g[0], s->g[1], s->g[2], s->g[3]}; const v4 wv = {want[0], want[1], want[2], want[3]};
-    float env = s->env, lim = s->lim;
-    float in[512], dryT[512], wetT[512];
+  /* 5: gains, ducking, width, limiter (Assembly) */
+  { float in[512], dryT[512], wetT[512];
     if (sc) memcpy(in, io, n * 2 * sizeof(float));
-    for (int f = 0; f < n; f++) {
-      const float L = io[2*f], R = io[2*f+1];
-      g += 0.002f * (wv - g);
-      const float peak = std::max<float>(fabsf(L), fabsf(R));
-      env += (peak > env ? 0.01f : 0.00008f) * (peak - env);
-      const float duck = 1 - dk * std::min<float>(1.f, env * 4);
-      const float ml = (g[1] * el[f] + g[2] * wl[f] * 0.45f) * duck, mr = (g[1] * er[f] + g[2] * wr[f] * 0.45f) * duck;
-      const float mid = 0.5f * (ml + mr), side = 0.5f * (ml - mr) * g[3];
-      const float a = g[0] * L + mid + side, b = g[0] * R + mid - side;
-      const float top = std::max<float>(fabsf(a), fabsf(b)), need = top > 0.999f ? 0.999f / top : 1;
-      lim = need < lim ? need : lim + 0.0002f * (need - lim);
-      io[2*f] = a * lim; io[2*f+1] = b * lim;
-      if (sc) { dryT[2*f] = g[0] * L; dryT[2*f+1] = g[0] * R; wetT[2*f] = mid + side; wetT[2*f+1] = mid - side; }
-    }
+    OutArgs o{{s->g[0], s->g[1], s->g[2], s->g[3]}, {want[0], want[1], want[2], want[3]}, s->env, s->lim, dk, n,
+              io, el, er, wl, wr, dryT, wetT};
+    (rvAvx2 ? out_avx2 : out_sse2)(&o);
     if (sc) { const float *const trace[3] = {dryT, wetT, io}; sc->block(trace, in, n); }
-    for (int i = 0; i < 4; i++) s->g[i] = g[i];
-    s->env = env; s->lim = lim; }
+    for (int i = 0; i < 4; i++) s->g[i] = o.g[i];
+    s->env = o.env; s->lim = o.lim; }
   s->w = w + n;
 }
 

@@ -18,8 +18,9 @@ enum { EQ_OFF, EQ_LOCKED, EQ_ON };
 typedef struct { float db[2][EQ_BANDS], vol, bw, tau; } EqTarget;
 typedef struct {
   float cur[2][EQ_BANDS], vol, bw, lim;
-  float c[2][EQ_BANDS][5], z[2][EQ_BANDS][2];
-  float az[EQ_BANDS][2]; /* analyser filters */
+  /* laid out for eq_x86.S: [group of 4 bands][coefficient or z][L0 R0 .. L3 R3]; band 31 passes through */
+  float k[8][5][8] __attribute__((aligned(16))), z[8][2][8] __attribute__((aligned(16)));
+  float ak[3][32] __attribute__((aligned(16))), az[2][32]; /* analyser filters */
   int active;
 } Eq;
 

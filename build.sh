@@ -19,7 +19,8 @@ gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall -DDRAW_NO_CAIRO -c src/draw.c -
 for a in braille_sse2 braille_avx2 blend_sse2 blend_avx2; do gcc -c src/$a.S -o build/$a.o; done
 engine=
 for a in src/engine/*.S; do o=build/engine_$(basename $a .S).o; gcc -c $a -o $o; engine="$engine $o"; done
-common="build/settings.o build/ab.o build/eq.o"
+gcc -c src/eq/eq_x86.S -o build/eq_x86.o
+common="build/settings.o build/ab.o build/eq.o build/eq_x86.o"
 
 for ui in gtk qt tui; do
   case $ui in

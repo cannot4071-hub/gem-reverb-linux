@@ -7,6 +7,17 @@
 const float EQ_HZ[EQ_BANDS] = {20,25,31.5f,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,
                                2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000};
 
+typedef void bands_fn(float *io, long n, const float *k, float *z);
+typedef void an_fn(const float *io, long n, const float *k, float *z, float *sum);
+bands_fn eq_bands_sse2, eq_bands_avx2;
+an_fn eq_an_sse2, eq_an_avx2;
+void eq_out(float *io, long n, float *lim, float g, float step);
+int eq_avx2 = -1; /* -1: ask the CPU */
+static int fast(void) {
+  if (eq_avx2 < 0) eq_avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+  return eq_avx2;
+}
+
 static float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 
 /* one shape of the morph, read at a fractional band position (after Shift) */
@@ -46,11 +57,16 @@ void eq_reset(Eq *e) {
   memset(e, 0, sizeof *e);
   e->lim = 1;
   e->bw = -1;
+  e->k[7][0][6] = e->k[7][0][7] = 1;
+  for (int b = 0; b < EQ_BANDS; b++) {
+    float w = TAU_ * EQ_HZ[b] / FS, al = sinf(w) / (2 * 4.3f), nn = 1 / (1 + al);
+    e->ak[0][b] = al * nn; e->ak[1][b] = -2 * cosf(w) * nn; e->ak[2][b] = (1 - al) * nn;
+  }
 }
 
 static void peak(float *c, float hz, float db, float q) {
   float A = powf(10, db / 40), w = TAU_ * hz / FS, al = sinf(w) / (2 * q), cw = cosf(w), n = 1 / (1 + al / A);
-  c[0] = (1 + al * A) * n; c[1] = -2 * cw * n; c[2] = (1 - al * A) * n; c[3] = -2 * cw * n; c[4] = (1 - al / A) * n;
+  c[0] = (1 + al * A) * n; c[8] = -2 * cw * n; c[16] = (1 - al * A) * n; c[24] = -2 * cw * n; c[32] = (1 - al / A) * n;
 }
 
 void eq_process(Eq *e, float *io, int n, const float *state, int enabled) {
@@ -63,45 +79,24 @@ void eq_process(Eq *e, float *io, int n, const float *state, int enabled) {
   e->bw = t.bw;
   for (int ch = 0; ch < 2; ch++)
     for (int b = 0; b < EQ_BANDS; b++) {
-      float d = t.db[ch][b] - e->cur[ch][b];
+      float d = t.db[ch][b] - e->cur[ch][b], *c = &e->k[b >> 2][0][(b & 3) * 2 + ch];
       if (d != 0 || moved) {
         e->cur[ch][b] = fabsf(d) < 0.005f ? t.db[ch][b] : e->cur[ch][b] + k * d;
-        peak(e->c[ch][b], EQ_HZ[b], e->cur[ch][b], q);
-      } else if (!e->c[ch][b][0]) peak(e->c[ch][b], EQ_HZ[b], 0, q);
+        peak(c, EQ_HZ[b], e->cur[ch][b], q);
+      } else if (!*c) peak(c, EQ_HZ[b], 0, q);
       active |= e->cur[ch][b] != 0;
-      const float *c = e->c[ch][b];
-      float z1 = e->z[ch][b][0], z2 = e->z[ch][b][1];
-      for (int f = 0; f < n; f++) {
-        float x = io[2 * f + ch], y = c[0] * x + z1;
-        z1 = c[1] * x - c[3] * y + z2;
-        z2 = c[2] * x - c[4] * y;
-        io[2 * f + ch] = y;
-      }
-      e->z[ch][b][0] = z1; e->z[ch][b][1] = z2;
     }
+  (fast() ? eq_bands_avx2 : eq_bands_sse2)(io, n, &e->k[0][0][0], &e->z[0][0][0]);
   float from = e->vol, dv = t.vol - e->vol;
   e->vol = fabsf(dv) < 0.005f ? t.vol : e->vol + k * dv;
   active |= e->vol != 0;
   float g = powf(10, from / 20), step = (powf(10, e->vol / 20) - g) / n;
-  for (int f = 0; f < n; f++, g += step) { /* volume and a safety limiter */
-    float a = io[2 * f] * g, b = io[2 * f + 1] * g, top = fmaxf(fabsf(a), fabsf(b)), need = top > 0.999f ? 0.999f / top : 1;
-    e->lim = need < e->lim ? need : e->lim + 0.0002f * (need - e->lim);
-    io[2 * f] = a * e->lim; io[2 * f + 1] = b * e->lim;
-  }
+  eq_out(io, n, &e->lim, g, step); /* volume and a safety limiter */
   e->active = active || enabled;
 }
 
 void eq_analyze(Eq *e, const float *io, int n, float *energy) {
-  for (int b = 0; b < EQ_BANDS; b++) {
-    float w = TAU_ * EQ_HZ[b] / FS, al = sinf(w) / (2 * 4.3f), nn = 1 / (1 + al);
-    float b0 = al * nn, a1 = -2 * cosf(w) * nn, a2 = (1 - al) * nn, z1 = e->az[b][0], z2 = e->az[b][1], sum = 0;
-    for (int f = 0; f < n; f++) {
-      float x = 0.5f * (io[2 * f] + io[2 * f + 1]), y = b0 * x + z1;
-      z1 = -a1 * y + z2;
-      z2 = -b0 * x - a2 * y;
-      sum += y * y;
-    }
-    e->az[b][0] = z1; e->az[b][1] = z2;
-    energy[b] += sum;
-  }
+  float sum[32] = {0};
+  (fast() ? eq_an_avx2 : eq_an_sse2)(io, n, &e->ak[0][0], &e->az[0][0], sum);
+  for (int b = 0; b < EQ_BANDS; b++) energy[b] += sum[b];
 }
