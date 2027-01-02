@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <string>
 #include <thread>
+#include "tail.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -279,6 +280,27 @@ class Reverb {
     }
     return pre.at(t.pd);
   }
+  // Silent input, nothing crossfading, not frozen: run the C loop (tail.c) on our own delay lines.
+  void silentTail(float *io, int n, const Tail &fixed, Scope *sc) {
+    Tail t = fixed; float tap[256 * 7];
+    t.pre = {pre.b.data(), pre.w};
+    for (int i = 0; i < 6; i++) t.ap[i] = {ap[i].b.data(), ap[i].w};
+    for (int i = 0; i < 8; i++) { t.fdn[i] = {fdn[i].b.data(), fdn[i].w}; t.len[i] = len[i]; t.lo[i] = lo[i]; t.hf[i] = hf[i]; }
+    for (int i = 0; i < 2; i++) { t.lp[i] = lp[i]; t.hp[i] = hp[i]; }
+    for (int i = 0; i < 4; i++) t.g[i] = g[i];
+    t.env = env; t.lim = lim;
+    tail_run(&t, io, n, sc ? tap : nullptr);
+    pre.w = t.pre.w;
+    for (int i = 0; i < 6; i++) ap[i].w = t.ap[i].w;
+    for (int i = 0; i < 8; i++) { fdn[i].w = t.fdn[i].w; len[i] = t.len[i]; lo[i] = t.lo[i]; hf[i] = t.hf[i]; }
+    for (int i = 0; i < 2; i++) { lp[i] = t.lp[i]; hp[i] = t.hp[i]; }
+    for (int i = 0; i < 4; i++) g[i] = t.g[i];
+    env = t.env; lim = t.lim;
+    if (sc) for (const float *q = tap; q != tap + 7 * n; q += 7) {
+      for (int k = 0; k < 3; k++) sc->add(k, q[2*k], q[2*k+1]);
+      sc->tick(q[6] != 0);
+    }
+  }
   static float coef(float hz) { return 1 - std::exp(-TAU * hz / FS); }
 public:
   // io: interleaved stereo, processed in place, at most 256 frames
@@ -305,6 +327,18 @@ public:
     }
     if (!to.pd) to = t;
     else if (fade >= 1 && std::memcmp(&t, &to, sizeof t)) { from = to; to = t; fade = 0; } // crossfade, no clicks
+
+    bool silent = !freeze && fade >= 1;
+    for (int i = 0; silent && i < 2 * n; i++) silent = io[i] == 0;
+    if (silent) {
+      Tail k{};
+      for (int i = 0; i < 8; i++) { k.step[i] = step[i]; k.gl[i] = gl[i]; k.gh[i] = gh[i]; k.l[i] = to.l[i]; k.r[i] = to.r[i]; }
+      for (int i = 0; i < 4; i++) k.want[i] = want[i];
+      k.pd = to.pd; k.ahc = ahc; k.alc = alc; k.ax = ax; k.ad = ad; k.diff = diff;
+      k.send = v[SEND] * 0.0015f; k.duck = v[DUCK] * 0.01f;
+      silentTail(io, n, k, sc);
+      return;
+    }
 
     for (int f = 0; f < n; f++) {
       float L = io[2*f], R = io[2*f+1];
