@@ -419,7 +419,30 @@ class Audio {
     int e = snd_pcm_open(h, name, s, SND_PCM_NONBLOCK); // a busy device must fail, not hang the window
     if (e < 0) return e;
     snd_pcm_nonblock(*h, 0);
-    return snd_pcm_set_params(*h, fmt, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 20000);
+    // Explicit sizes: wake every 256 frames. A roomy capture buffer adds no delay while it is kept drained.
+    bool play = s == SND_PCM_STREAM_PLAYBACK;
+    snd_pcm_uframes_t period = 256, size = play ? 2048 : 8192;
+    unsigned rate = 48000;
+    snd_pcm_hw_params_t *hw; snd_pcm_hw_params_alloca(&hw);
+    snd_pcm_sw_params_t *sw; snd_pcm_sw_params_alloca(&sw);
+    if ((e = snd_pcm_hw_params_any(*h, hw)) < 0 ||
+        (e = snd_pcm_hw_params_set_access(*h, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0 ||
+        (e = snd_pcm_hw_params_set_format(*h, hw, fmt)) < 0 ||
+        (e = snd_pcm_hw_params_set_channels(*h, hw, 2)) < 0 ||
+        (e = snd_pcm_hw_params_set_rate_near(*h, hw, &rate, 0)) < 0 ||
+        (e = snd_pcm_hw_params_set_period_size_near(*h, hw, &period, 0)) < 0 ||
+        (e = snd_pcm_hw_params_set_buffer_size_near(*h, hw, &size)) < 0 ||
+        (e = snd_pcm_hw_params(*h, hw)) < 0) return e;
+    if (rate != 48000) return -EINVAL;
+    snd_pcm_sw_params_current(*h, sw);
+    snd_pcm_sw_params_set_avail_min(*h, sw, period);
+    if (play) snd_pcm_sw_params_set_start_threshold(*h, sw, size < 1024 ? size : 1024);
+    return snd_pcm_sw_params(*h, sw);
+  }
+  // Queue 768 silent frames so a late wake-up does not run the output dry.
+  void prime() {
+    static const float zero[1536] = {};
+    snd_pcm_writei(out, zero, 768);
   }
   void loop() {
 #ifdef __SSE__
@@ -429,18 +452,24 @@ class Audio {
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); // best effort
     Reverb rv; float buf[512], v[NP]; int32_t raw[512];
     ScopeShare share; share.publish(scope); // released when this thread ends
+    prime();
     snd_pcm_start(in);
     while (run) {
       if (snd_pcm_wait(in, 100) == 0) continue;
       snd_pcm_sframes_t n = snd_pcm_readi(in, raw, 256);
-      if (n < 0) { if (snd_pcm_recover(in, n, 1) < 0) break; snd_pcm_start(in); continue; }
+      if (n < 0) { fprintf(stderr, "gem-reverb: input xrun\n"); if (snd_pcm_recover(in, n, 1) < 0) break; snd_pcm_start(in); continue; }
+      // The two devices run on different clocks: if input piles up, skip one block.
+      if (snd_pcm_avail_update(in) > 2048) continue;
       for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
       for (int i = 0; i < NP; i++) v[i] = p[i];
       rv.process(buf, n, v, bypass, freeze, &scope);
       share.mirror(scope);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
-        if (w >= 0) done += w; else if (snd_pcm_recover(out, w, 1) < 0) { dead = true; unroute(); return; }
+        if (w >= 0) { done += w; continue; }
+        fprintf(stderr, "gem-reverb: output xrun\n");
+        if (snd_pcm_recover(out, w, 1) < 0) { dead = true; unroute(); return; }
+        prime();
       }
     }
     if (run) { dead = true; unroute(); } // never leave sound pointed at a dead app
