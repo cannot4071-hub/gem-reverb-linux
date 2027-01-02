@@ -34,14 +34,20 @@ struct Area { int y, x, w, key; };
 static Area rows[SIDE]; // slider bars, for the mouse
 static std::vector<Area> buttons;
 
+static void move(int want) { // another reverb was picked, or this one was removed
+  if (!audio->follow(want)) return;
+  audio->read(seen); std::copy(seen, seen + NP, val); ab_init(&ab, val);
+  loaded = FACTORY[0]; std::copy(val, val + NP, loaded.v); preIdx = -1;
+}
 // Values another app changed are adopted; values changed here are sent.
 static void pull() {
+  move(audio->slot);
   for (int i = 0; i < NP; i++) { float x = audio->p[i]; if (x != seen[i]) val[i] = seen[i] = x; }
-  wetOn = audio->link.m->wetOn; bypass = audio->bypass; freeze = audio->freeze;
+  wetOn = *audio->wetOn; bypass = *audio->bypass; freeze = *audio->freeze;
 }
 static void apply() {
   for (int i = 0; i < NP; i++) if (val[i] != seen[i]) audio->p[i] = seen[i] = val[i];
-  audio->link.m->wetOn = wetOn; audio->bypass = bypass; audio->freeze = freeze;
+  *audio->wetOn = wetOn; *audio->bypass = bypass; *audio->freeze = freeze;
 }
 static void load(int n) { preIdx = n; loaded = list[n]; std::copy(loaded.v, loaded.v + NP, val); }
 static int find(const std::string &name) {
@@ -124,7 +130,7 @@ static void draw() {
   move(2, 1);
   button("w WET", wetOn, 'w'); button("b Bypass", bypass, 'b'); button("f Freeze", freeze, 'f');
   button("m Side", val[SIDE] > 0.5f, 'm'); button("o Scope", showScope, 'o');
-  printw("%c", ab.cur ? 'B' : 'A');
+  printw("%c  %s", ab.cur ? 'B' : 'A', audio->slot == SPARE ? "-" : nodeName(*audio->link.m, audio->slot + 1).c_str());
   for (int g = 0; g < 4; g++) {
     int w = COLS / 2, x = g % 2 * w, y = 3 + g / 2 * 7;
     panel(y, x, 7, w, GROUPS[g]);
@@ -144,7 +150,7 @@ static void draw() {
     }
   }
   int top = 17, height = LINES - 20;
-  if (showScope) drawScope(audio->scope, top, height);
+  if (showScope) drawScope(*audio->scope, top, height);
   else {
     float v[NP]; audio->read(v);
     if (!wetOn) v[WET] = -60;
@@ -156,12 +162,12 @@ static void draw() {
       attroff(COLOR_PAIR(ACCENT));
     }
   }
-  std::string line = toolStatus(audio->link, false);
+  std::string line = toolStatus(audio->link, audio->slot, P_REVERB);
   mvaddnstr(LINES - 3, 1, (status.empty() ? line : status + "  |  " + line).c_str(), COLS - 2);
   attron(A_REVERSE | COLOR_PAIR(ACCENT));
   mvhline(LINES - 2, 0, ' ', COLS); mvhline(LINES - 1, 0, ' ', COLS);
   mvaddnstr(LINES - 2, 1, "Up/Down select  Left/Right adjust (, . fine  PgUp/Dn coarse)  r reset  q quit", COLS - 2);
-  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  1/2/3 traces  a A/B  c copy", COLS - 2);
+  mvaddnstr(LINES - 1, 1, "p/P preset  s save  x delete  i import  e export  1/2/3  a A/B  c copy  t next", COLS - 2);
   attroff(A_REVERSE | COLOR_PAIR(ACCENT));
 }
 static int mouse() { // returns the key a click stands for
@@ -183,6 +189,7 @@ static bool handle(int key) { // false: quit
   std::string s;
   switch (key) {
     case 'q': case 3: return false;
+    case 't': move(nextSlot(*audio->link.m, P_REVERB, audio->slot)); break;
     case KEY_UP: sel = (sel + SIDE - 1) % SIDE; break;
     case KEY_DOWN: sel = (sel + 1) % SIDE; break;
     case '\t': for (int g = 1; g <= 4; g++) if (GSTART[g] > sel) { sel = GSTART[g] % SIDE; break; } break;
@@ -236,7 +243,7 @@ static void drawOsc(const Scope &s, const char *source) {
   mvhline(0, 0, ' ', COLS); mvaddnstr(0, 1, "Gem Reverb Linux - Oscilloscope", COLS - 2);
   mvhline(LINES - 1, 0, ' ', COLS);
   move(LINES - 1, 1);
-  printw("1 DRY %s  2 WET %s  3 MIX %s  q quit", shown[0] ? "on" : "off", shown[1] ? "on" : "off", shown[2] ? "on" : "off");
+  printw("1 DRY %s  2 WET %s  3 MIX %s  t next  q quit", shown[0] ? "on" : "off", shown[1] ? "on" : "off", shown[2] ? "on" : "off");
   attroff(A_REVERSE | COLOR_PAIR(ACCENT));
   mvaddnstr(1, 1, source, COLS - 2);
   if (shown[0] || shown[1] || shown[2]) drawScope(s, 2, LINES - 3);
@@ -249,10 +256,11 @@ static void oscilloscope(Remote &a) {
   for (int key = ERR;;) {
     if (key == 'q' || key == 3) break;
     if (key >= '1' && key <= '3') shown[key - '1'] = !shown[key - '1'];
+    a.follow(key == 't' ? nextSlot(*a.link.m, P_REVERB, a.slot) : a.slot);
     auto now = std::chrono::steady_clock::now();
-    scopeClock.advance(a.scope.pos, std::chrono::duration<double>(now - last).count());
+    scopeClock.advance(a.scope->pos, std::chrono::duration<double>(now - last).count());
     last = now;
-    drawOsc(a.scope, a.link.running() ? "Source: Gem DJ" : "Gem DJ is OFF: switch it on to see the signal");
+    drawOsc(*a.scope, a.link.running() ? "Source: Gem DJ" : "Gem DJ is OFF: switch it on to see the signal");
     timeout(33);
     key = getch();
   }
@@ -290,7 +298,7 @@ int main(int, char **argv) {
     if (!handle(key)) break;
     apply();
     auto now = std::chrono::steady_clock::now();
-    scopeClock.advance(a.scope.pos, std::chrono::duration<double>(now - last).count());
+    scopeClock.advance(a.scope->pos, std::chrono::duration<double>(now - last).count());
     last = now;
     draw();
     timeout(showScope ? 33 : 250); // redraw fast only when something moves

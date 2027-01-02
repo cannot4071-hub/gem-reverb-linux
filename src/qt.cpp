@@ -18,19 +18,19 @@ struct Graph : QWidget {
 };
 
 struct ScopeView : QWidget {
-  Scope &s;
+  Scope *const &s;
   ScopeClock clock;
   QElapsedTimer since;
   QTimer frames;
   bool on[3] = {true, true, true};
   QImage img;
-  explicit ScopeView(Scope &sc) : s(sc) {
+  explicit ScopeView(Scope *const &sc) : s(sc) {
     setMinimumSize(320, 180);
     frames.setTimerType(Qt::PreciseTimer);
     QObject::connect(&frames, &QTimer::timeout, [this] {
       if (!isVisible()) return;
       double dt = since.nsecsElapsed() * 1e-9; since.start();
-      if (clock.advance(s.pos, dt)) update();
+      if (clock.advance(s->pos, dt)) update();
     });
     since.start();
     frames.start(16); // about 60 frames a second
@@ -43,7 +43,7 @@ struct ScopeView : QWidget {
     img.setDevicePixelRatio(k);
     const int flags[3] = {on[0], on[1], on[2]};
     scope_pixels(reinterpret_cast<uint32_t *>(img.bits()), img.bytesPerLine() / 4, width(), height(), k,
-                 s.lo, s.hi, Scope::RING, Scope::COLS, clock.end, flags);
+                 s->lo, s->hi, Scope::RING, Scope::COLS, clock.end, flags);
     QPainter q(this);
     q.drawImage(0, 0, img);
     q.setPen(QColor(0, 255, 0));
@@ -63,7 +63,7 @@ struct Knob : QSlider {
 struct ScopeWindow : QWidget {
   std::function<void()> closed;
   QCheckBox *boxes[3];
-  explicit ScopeWindow(Scope &sc) {
+  explicit ScopeWindow(Scope *const &sc) {
     setWindowTitle("Gem Reverb Linux - Oscilloscope");
     setWindowIcon(QIcon::fromTheme("audio-card"));
     setAttribute(Qt::WA_QuitOnClose, false); // closing the main window still quits
@@ -187,9 +187,9 @@ int main(int argc, char **argv) {
     QString path = QFileDialog::getSaveFileName(&win, "Export presets", "presets.json", "JSON (*.json)");
     if (!path.isEmpty()) status->setText(exportPresets(path.toStdString()) ? "Presets exported" : "Export failed: save a preset first and check the folder");
   });
-  QObject::connect(frz, &QCheckBox::toggled, [&](bool on) { a.freeze = on; });
+  QObject::connect(frz, &QCheckBox::toggled, [&](bool on) { *a.freeze = on; });
   QObject::connect(side, &QCheckBox::toggled, [&](bool on) { a.p[SIDE] = on; graph->update(); });
-  QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { a.bypass = on; });
+  QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { *a.bypass = on; });
   QObject::connect(abBtn, &QPushButton::clicked, [&] {
     float v[NP]; live(v); ab_flip(&ab, v); setValues(v);
     abBtn->setText(ab.cur ? "A/B: B" : "A/B: A");
@@ -200,11 +200,34 @@ int main(int argc, char **argv) {
   });
   QTimer timer;
   float seen[NP];
+  auto *pick = new QComboBox;
+  bar2->addWidget(pick);
+  auto choose = [&](int want) { // move to another reverb when asked or when this one is removed
+    Live &m = *a.link.m;
+    const bool moved = a.follow(want);
+    QStringList names;
+    int sel = -1;
+    for (int s : slotsOf(m, P_REVERB)) { if (s == a.slot) sel = names.size(); names << QString::fromStdString(nodeName(m, s + 1)); }
+    QSignalBlocker block(pick);
+    QStringList shown;
+    for (int i = 0; i < pick->count(); i++) shown << pick->itemText(i);
+    if (shown != names) { pick->clear(); pick->addItems(names); }
+    pick->setCurrentIndex(sel);
+    if (moved) {
+      a.read(loaded.v); a.read(seen); setValues(loaded.v); ab_init(&ab, loaded.v);
+      pre->setCurrentIndex(-1);
+    }
+  };
+  QObject::connect(pick, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int n) {
+    auto all = slotsOf(*a.link.m, P_REVERB);
+    if (n >= 0 && n < (int)all.size()) choose(all[n]);
+  });
   auto watch = [&] { // follow what Gem DJ and other Reverb windows are doing
+    choose(a.slot);
     float v[NP]; a.read(v);
     if (std::memcmp(v, seen, sizeof v)) { std::memcpy(seen, v, sizeof v); setValues(v); }
-    byp->setChecked(a.bypass); frz->setChecked(a.freeze);
-    linkLabel->setText(QString::fromStdString(toolStatus(a.link, false)));
+    byp->setChecked(*a.bypass); frz->setChecked(*a.freeze);
+    linkLabel->setText(QString::fromStdString(toolStatus(a.link, a.slot, P_REVERB)));
   };
   QObject::connect(&timer, &QTimer::timeout, watch);
   refill(QString::fromUtf8(st.preset));

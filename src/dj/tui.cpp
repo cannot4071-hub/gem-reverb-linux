@@ -1,6 +1,7 @@
 #include <clocale>
 #include "dj.hpp"
 #include "../style/tuikit.hpp"
+#include "route_tui.hpp"
 
 int main() {
   std::setlocale(LC_ALL, "");
@@ -12,9 +13,10 @@ int main() {
   for (int key = ERR;;) {
     if (key == KEY_MOUSE) {
       MEVENT e;
-      key = getmouse(&e) != OK ? ERR : e.y >= 2 && e.y <= 4 ? ' ' : e.y == 6 ? 'r' : e.y == 7 ? 'e' : e.y == 9 ? 'd' : ERR;
+      key = getmouse(&e) != OK ? ERR : e.y >= 2 && e.y <= 4 ? ' ' : e.y == 6 ? 'r' : e.y == 7 ? 'e' : e.y == 9 ? 'd' : e.y == 11 ? 'o' : ERR;
     }
     if (key == 'q' || key == 3) break;
+    if (key == 'o') routeScreen(dj);
     if (key == ' ') m.power = !m.power;
     if (key == 'r') m.reverbOn = !m.reverbOn;
     if (key == 'e') m.eqOn = !m.eqOn;
@@ -35,8 +37,9 @@ int main() {
     mvprintw(6, 2, "[r] Gem Reverb  %s", m.reverbOn ? "ON" : "OFF");
     mvprintw(7, 2, "[e] Gem EQ      %s", m.eqOn ? "ON" : "OFF");
     mvprintw(9, 2, "[d] Output      %s", m.device[0] ? m.device : "-");
+    mvaddstr(11, 2, "[o] Route");
     mvaddstr(LINES - 3, 1, dj.status().c_str());
-    helpBar("Space on/off   r reverb   e EQ   d output   q quit", "Keep Gem DJ open while you listen.");
+    helpBar("Space on/off   r reverb   e EQ   o route   d output   q quit", "Keep Gem DJ open while you listen.");
     timeout(200);
     key = getch();
   }

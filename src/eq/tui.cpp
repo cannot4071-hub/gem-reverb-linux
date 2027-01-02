@@ -12,7 +12,8 @@ static void draw(EqUi &ui) {
   int cw = COLS / EQ_BANDS, h = LINES - TOP - 10, mid = TOP + h / 2;
   titleBar("Gem EQ Linux");
   mvprintw(1, 1, "Preset: %s", ui.preset.empty() ? "-" : ui.preset.c_str());
-  mvprintw(1, COLS / 2, "Bank: %s  %s  Slot %c  Bypass %s", BANKS[ui.bank], ui.pan ? "PAN" : "VOL", ui.cur ? 'B' : 'A', ui.link.m->eqBypass ? "ON" : "OFF");
+  mvprintw(1, COLS / 2, "Bank: %s  %s  Slot %c  Bypass %s", BANKS[ui.bank], ui.pan ? "PAN" : "VOL", ui.cur ? 'B' : 'A', ui.plug().eqBypass ? "ON" : "OFF");
+  mvaddstr(2, COLS / 2, ui.slot == SPARE ? "-" : nodeName(*ui.link.m, ui.slot + 1).c_str());
   mvprintw(2, 1, "Band %s Hz: %+.2f %s", eqHz(sel).c_str(), ui.value(sel), ui.pan ? "pan" : "dB");
   mvhline(mid, 0, ACS_HLINE, cw * EQ_BANDS);
   for (int b = 0; b < EQ_BANDS; b++) {
@@ -28,12 +29,12 @@ static void draw(EqUi &ui) {
   for (int b = 2; b < EQ_BANDS; b += 5) mvaddstr(TOP + h + 2, b * cw, eqHz(b).c_str());
   for (int i = 0; i < EQ_KNOBS; i++) {
     if (i == knobSel) attron(A_REVERSE);
-    mvprintw(TOP + h + 3 + i / 2, 1 + i % 2 * (COLS / 2), "%-10s %s", EQK[i].name, eqText(i, ui.link.m->eq[i]).c_str());
+    mvprintw(TOP + h + 3 + i / 2, 1 + i % 2 * (COLS / 2), "%-10s %s", EQK[i].name, eqText(i, ui.plug().eq[i]).c_str());
     attroff(A_REVERSE);
   }
   mvaddnstr(LINES - 3, 1, ui.status().c_str(), COLS - 2);
   helpBar("Arrows band  PgUp/Dn coarse  Tab knob  -/+ turn  r reset  [ ] bank  v vol/pan  q quit",
-          "l lock  z flat  g random  y interp  n analyze  b bypass  a A/B  c copy  p/P s x i e");
+          "l lock  z flat  g random  y interp  n analyze  b bypass  a A/B  c copy  p/P s x i e t next");
 }
 
 int main() {
@@ -45,7 +46,9 @@ int main() {
     std::string s;
     float step = ui.pan ? 0.1f : 0.5f;
     if (key == 'q' || key == 3) break;
+    if (ui.follow(ui.slot)) listening = false;
     switch (key) {
+      case 't': if (ui.follow(nextSlot(*ui.link.m, P_EQ, ui.slot))) listening = false; break;
       case KEY_LEFT: sel = (sel + EQ_BANDS - 1) % EQ_BANDS; break;
       case KEY_RIGHT: sel = (sel + 1) % EQ_BANDS; break;
       case KEY_UP: ui.set(sel, ui.value(sel) + step); break;
@@ -53,8 +56,8 @@ int main() {
       case KEY_PPAGE: ui.set(sel, ui.value(sel) + 6 * step); break;
       case KEY_NPAGE: ui.set(sel, ui.value(sel) - 6 * step); break;
       case '\t': knobSel = (knobSel + 1) % EQ_KNOBS; break;
-      case '-': ui.knob(knobSel, ui.link.m->eq[knobSel] - EQK[knobSel].step); break;
-      case '+': case '=': ui.knob(knobSel, ui.link.m->eq[knobSel] + EQK[knobSel].step); break;
+      case '-': ui.knob(knobSel, ui.plug().eq[knobSel] - EQK[knobSel].step); break;
+      case '+': case '=': ui.knob(knobSel, ui.plug().eq[knobSel] + EQK[knobSel].step); break;
       case 'r': ui.resetBand(sel); ui.resetKnob(knobSel); break;
       case '[': ui.selectBank((ui.bank + EQ_BANKS - 1) % EQ_BANKS); break;
       case ']': ui.selectBank((ui.bank + 1) % EQ_BANKS); break;
@@ -64,7 +67,7 @@ int main() {
       case 'g': ui.random(); break;
       case 'y': ui.interpolate(); break;
       case 'n': listening = !listening; ui.analyze(listening); break; // a terminal has no key release
-      case 'b': ui.link.m->eqBypass = !ui.link.m->eqBypass; break;
+      case 'b': ui.plug().eqBypass = !ui.plug().eqBypass; break;
       case 'a': ui.flip(); break;
       case 'c': ui.copy(); break;
       case 'p': ui.load((ui.find(ui.preset) + 1) % ui.list.size()); break;

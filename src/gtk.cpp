@@ -7,6 +7,9 @@ static_assert(sizeof(std::atomic<float>) == sizeof(float), "draw.c reads the sco
 static Remote *audio;
 static GtkWidget *byp, *frz, *linkLabel;
 static float seen[NP];
+static GtkWidget *pick;
+static std::string picks;
+static bool picking = false;
 static GtkWidget *graph, *status, *scales[SIDE], *vals[SIDE], *side, *pre, *entry, *osc, *traces[3];
 static ScopeClock scopeClock;
 static std::vector<Preset> list;
@@ -128,7 +131,7 @@ static void transfer(GtkButton *b, gpointer out) {
   g_object_unref(d);
 }
 static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
-  Scope &s = audio->scope;
+  Scope &s = *audio->scope;
   int on[3]; for (int t = 0; t < 3; t++) on[t] = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(traces[t]));
   draw_scope(cr, gtk_widget_get_allocated_width(w), gtk_widget_get_allocated_height(w), gtk_widget_get_scale_factor(w),
              s.lo, s.hi, Scope::RING, Scope::COLS, scopeClock.end, on);
@@ -137,7 +140,7 @@ static gboolean drawScope(GtkWidget *w, cairo_t *cr, gpointer) {
 static gboolean animate(GtkWidget *w, GdkFrameClock *frames, gpointer) { // once per screen frame
   static gint64 last = 0;
   gint64 now = gdk_frame_clock_get_frame_time(frames);
-  if (scopeClock.advance(audio->scope.pos, (now - last) / 1e6)) gtk_widget_queue_draw(w);
+  if (scopeClock.advance(audio->scope->pos, (now - last) / 1e6)) gtk_widget_queue_draw(w);
   last = now;
   return G_SOURCE_CONTINUE;
 }
@@ -168,13 +171,34 @@ static GtkWidget *scopeWindow() {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(osc), FALSE); return TRUE; }), NULL);
   return win;
 }
+// The list of reverbs in the patch; moves to another one when asked or when this one is removed
+static void choose(int want) {
+  Live &m = *audio->link.m;
+  const bool moved = audio->follow(want);
+  std::string names;
+  int sel = -1, i = 0;
+  for (int s : slotsOf(m, P_REVERB)) { names += nodeName(m, s + 1) + "\n"; if (s == audio->slot) sel = i; i++; }
+  picking = true;
+  if (names != picks) {
+    picks = names;
+    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(pick));
+    for (int s : slotsOf(m, P_REVERB)) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(pick), nodeName(m, s + 1).c_str());
+  }
+  gtk_combo_box_set_active(GTK_COMBO_BOX(pick), sel);
+  picking = false;
+  if (moved) {
+    audio->read(loaded.v); audio->read(seen); setValues(loaded.v); ab_init(&ab, loaded.v);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(pre), -1);
+  }
+}
 // Follow what Gem DJ and other Reverb windows are doing
 static gboolean watch(gpointer) {
+  choose(audio->slot);
   float v[NP]; audio->read(v);
   if (std::memcmp(v, seen, sizeof v)) { std::memcpy(seen, v, sizeof v); setValues(v); }
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(byp), audio->bypass);
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(frz), audio->freeze);
-  gtk_label_set_text(GTK_LABEL(linkLabel), toolStatus(audio->link, false).c_str());
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(byp), *audio->bypass);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(frz), *audio->freeze);
+  gtk_label_set_text(GTK_LABEL(linkLabel), toolStatus(audio->link, audio->slot, P_REVERB).c_str());
   return TRUE;
 }
 
@@ -197,6 +221,12 @@ int main(int argc, char **argv) {
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
   for (GtkWidget *w : {pre, entry, save, del, imp, exp}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
   for (GtkWidget *w : {side, byp, osc, frz, abBtn, cpy}) gtk_box_pack_start(GTK_BOX(bar2), w, FALSE, FALSE, 0);
+  pick = gtk_combo_box_text_new();
+  gtk_box_pack_end(GTK_BOX(bar2), pick, FALSE, FALSE, 0);
+  g_signal_connect(pick, "changed", G_CALLBACK(+[](GtkComboBox *c, gpointer) {
+    auto all = slotsOf(*audio->link.m, P_REVERB);
+    int n = gtk_combo_box_get_active(c);
+    if (!picking && n >= 0 && n < (int)all.size()) choose(all[n]); }), NULL);
   for (GtkWidget *w : {bar, bar2}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
   graph = gtk_drawing_area_new();
   gtk_widget_set_size_request(graph, -1, 100);
@@ -239,13 +269,13 @@ int main(int argc, char **argv) {
   audio->read(st.v); // the live values win over the file
   g_signal_connect(pre, "changed", G_CALLBACK(preset), NULL);
   g_signal_connect(side, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->p[SIDE] = gtk_toggle_button_get_active(b); }), NULL);
-  g_signal_connect(byp, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->bypass = gtk_toggle_button_get_active(b); }), NULL);
+  g_signal_connect(byp, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { *audio->bypass = gtk_toggle_button_get_active(b); }), NULL);
   g_signal_connect(win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
   g_signal_connect(save, "clicked", G_CALLBACK(store), NULL);
   g_signal_connect(del, "clicked", G_CALLBACK(store), GINT_TO_POINTER(1));
   g_signal_connect(imp, "clicked", G_CALLBACK(transfer), NULL);
   g_signal_connect(exp, "clicked", G_CALLBACK(transfer), GINT_TO_POINTER(1));
-  g_signal_connect(frz, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { audio->freeze = gtk_toggle_button_get_active(b); }), NULL);
+  g_signal_connect(frz, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { *audio->freeze = gtk_toggle_button_get_active(b); }), NULL);
   refill(st.preset);
   setValues(st.v);
   ab_init(&ab, st.v);

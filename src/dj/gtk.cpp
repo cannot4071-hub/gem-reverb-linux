@@ -1,5 +1,6 @@
 #include "../style/gtkkit.hpp"
 #include "dj.hpp"
+#include "route_gtk.hpp"
 
 static Dj *dj;
 static GtkWidget *power, *rev, *eqb, *dev, *status;
@@ -50,7 +51,9 @@ int main(int argc, char **argv) {
   gtk_box_pack_start(GTK_BOX(out), gtk_label_new("Output"), FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(out), dev, TRUE, TRUE, 0);
   gtk_box_pack_start(GTK_BOX(out), scan, FALSE, FALSE, 0);
-  for (GtkWidget *w : {power, row, out, status}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
+  GtkWidget *route = gtk_button_new_with_label("Route");
+  g_signal_connect(route, "clicked", G_CALLBACK(+[](GtkButton *, gpointer) { openRoute(*dj->link.m); }), NULL);
+  for (GtkWidget *w : {power, row, route, out, status}) gtk_box_pack_start(GTK_BOX(root), w, FALSE, FALSE, 0);
   gtk_container_add(GTK_CONTAINER(win), root);
   Live &m = *d.link.m;
   g_signal_connect(power, "toggled", G_CALLBACK(toggled), &m.power);

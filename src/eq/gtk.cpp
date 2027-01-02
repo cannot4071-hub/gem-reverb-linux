@@ -4,16 +4,29 @@
 static EqUi *ui;
 static GtkWidget *area, *pre, *entry, *status, *knobs[EQ_KNOBS], *vals[EQ_KNOBS], *banks[EQ_BANKS], *panb, *byp;
 static bool syncing = false, held = false;
+static GtkWidget *pick;
+static std::string picks;
 static const int TOP = 20, BOTTOM = 18; // room for the band boxes and frequency labels
 
 static void refresh() {
+  ui->follow(ui->slot);
   syncing = true;
+  Live &m = *ui->link.m;
+  std::string names;
+  int sel = -1, n = 0;
+  for (int s : slotsOf(m, P_EQ)) { names += nodeName(m, s + 1) + "\n"; if (s == ui->slot) sel = n; n++; }
+  if (names != picks) {
+    picks = names;
+    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(pick));
+    for (int s : slotsOf(m, P_EQ)) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(pick), nodeName(m, s + 1).c_str());
+  }
+  gtk_combo_box_set_active(GTK_COMBO_BOX(pick), sel);
   for (int i = 0; i < EQ_KNOBS; i++) {
-    float v = ui->link.m->eq[i];
+    float v = ui->plug().eq[i];
     gtk_range_set_value(GTK_RANGE(knobs[i]), v);
     gtk_label_set_text(GTK_LABEL(vals[i]), eqText(i, v).c_str());
   }
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(byp), ui->link.m->eqBypass);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(byp), ui->plug().eqBypass);
   gtk_label_set_text(GTK_LABEL(status), ui->status().c_str());
   syncing = false;
   gtk_widget_queue_draw(area);
@@ -95,6 +108,12 @@ int main(int argc, char **argv) {
     *bar3 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6), *grid = gtk_grid_new();
   pre = gtk_combo_box_text_new(); entry = gtk_entry_new(); status = gtk_label_new(""); area = gtk_drawing_area_new();
   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Preset name");
+  pick = gtk_combo_box_text_new();
+  g_signal_connect(pick, "changed", G_CALLBACK(+[](GtkComboBox *c, gpointer) {
+    auto all = slotsOf(*ui->link.m, P_EQ);
+    int n = gtk_combo_box_get_active(c);
+    if (!syncing && n >= 0 && n < (int)all.size() && ui->follow(all[n])) { refill(); refresh(); } }), NULL);
+  gtk_box_pack_start(GTK_BOX(bar2), pick, FALSE, FALSE, 0);
   for (GtkWidget *w : {pre, entry}) gtk_box_pack_start(GTK_BOX(bar), w, FALSE, FALSE, 0);
   button(bar, "Save", [] { ui->save(gtk_entry_get_text(GTK_ENTRY(entry))); refill(); refresh(); });
   button(bar, "Delete", [] { ui->remove(gtk_entry_get_text(GTK_ENTRY(entry))); refill(); refresh(); });
@@ -103,7 +122,7 @@ int main(int argc, char **argv) {
   button(bar, "A/B", [] { ui->flip(); refresh(); });
   button(bar, "Copy to other", [] { ui->copy(); refresh(); });
   byp = gtk_check_button_new_with_label("Bypass"); gtk_box_pack_start(GTK_BOX(bar), byp, FALSE, FALSE, 0);
-  g_signal_connect(byp, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { ui->link.m->eqBypass = gtk_toggle_button_get_active(b); }), NULL);
+  g_signal_connect(byp, "toggled", G_CALLBACK(+[](GtkToggleButton *b, gpointer) { ui->plug().eqBypass = gtk_toggle_button_get_active(b); }), NULL);
   for (int k = 0; k < EQ_BANKS; k++) {
     banks[k] = k ? gtk_radio_button_new_with_label_from_widget(GTK_RADIO_BUTTON(banks[0]), BANKS[k]) : gtk_radio_button_new_with_label(NULL, BANKS[k]);
     gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(banks[k]), FALSE);
@@ -147,7 +166,7 @@ int main(int argc, char **argv) {
       int i = GPOINTER_TO_INT(p);
       if (syncing) return;
       ui->knob(i, gtk_range_get_value(r));
-      gtk_label_set_text(GTK_LABEL(vals[i]), eqText(i, ui->link.m->eq[i]).c_str());
+      gtk_label_set_text(GTK_LABEL(vals[i]), eqText(i, ui->plug().eq[i]).c_str());
       gtk_widget_queue_draw(area); }), GINT_TO_POINTER(i));
     g_signal_connect(knobs[i], "button-press-event", G_CALLBACK(+[](GtkWidget *, GdkEventButton *e, gpointer p) -> gboolean {
       if (e->type != GDK_2BUTTON_PRESS) return FALSE;

@@ -8,27 +8,38 @@ static const char *BANKS[EQ_BANKS] = {"M", "1", "2", "3", "4", "5", "6", "7", "8
 
 struct EqUi {
   Link link;
+  int slot = pickSlot(*link.m, P_EQ, -1);
   int bank = 1, mode = DRAW_PENCIL, cur = 0; bool pan = false;
   std::vector<EqPreset> list = eqPresets();
   std::string preset, note;
-  EqState slot[2], loaded, before; int from = 0; float fromVal = 0;
+  EqState ab[2], loaded, before; int from = 0; float fromVal = 0;
   EqUi() {
-    loaded = eqLoad(&preset);
-    slot[0] = slot[1] = state();
-    int n = find(preset); if (n >= 0) loaded = list[n].s;
+    eqLoad(&preset);
+    ab[0] = ab[1] = loaded = state();
   }
-  ~EqUi() { eqSave(state(), preset); if (link.m->analyze) link.m->analyze = false; link.m->eqBypass = false; }
-  EqState state() const { return link.eq(); }
+  ~EqUi() {
+    eqSave(state(), preset); savePatch(*link.m);
+    for (auto &p : link.m->plug) p.analyze = p.eqBypass = false;
+  }
+  Plugin &plug() const { return link.m->plug[slot]; }
+  // Show another EQ (or the first one left, if this one was removed). true if it changed.
+  bool follow(int want) {
+    want = pickSlot(*link.m, P_EQ, want);
+    if (want == slot) return false;
+    plug().analyze = false; slot = want; preset.clear(); ab[0] = ab[1] = loaded = state(); cur = 0;
+    return true;
+  }
+  EqState state() const { return link.eq(slot); }
   float range() const { return pan ? 1.f : EQ_RANGE; }
   int at(int b) const { return pan ? EQ_PANAT(bank, b) : EQ_VOLAT(bank, b); }
-  float value(int b) const { return link.m->eq[at(b)]; }
-  int stateOf(int b) const { return (int)link.m->eq[EQ_STAT(b)]; }
-  void set(int b, float v) { if (stateOf(b) == EQ_ON) link.m->eq[at(b)] = std::max(-range(), std::min(range(), v)); }
+  float value(int b) const { return plug().eq[at(b)]; }
+  int stateOf(int b) const { return (int)plug().eq[EQ_STAT(b)]; }
+  void set(int b, float v) { if (stateOf(b) == EQ_ON) plug().eq[at(b)] = std::max(-range(), std::min(range(), v)); }
   // what is heard: both channels' curves after morph, shift, mix and master
   EqTarget target() const { EqState s = state(); EqTarget t; eq_target(s.v, &t); return t; }
-  void selectBank(int k) { bank = k; if (k) link.m->eq[EQ_MORPH] = k; } // hear what you draw
-  void cycle(int b) { link.m->eq[EQ_STAT(b)] = (stateOf(b) + 2) % 3; } // on -> locked -> off
-  void knob(int i, float v) { link.m->eq[i] = std::max(EQK[i].lo, std::min(EQK[i].hi, v)); }
+  void selectBank(int k) { bank = k; if (k) plug().eq[EQ_MORPH] = k; } // hear what you draw
+  void cycle(int b) { plug().eq[EQ_STAT(b)] = (stateOf(b) + 2) % 3; } // on -> locked -> off
+  void knob(int i, float v) { plug().eq[i] = std::max(EQK[i].lo, std::min(EQK[i].hi, v)); }
   void resetKnob(int i) { knob(i, loaded.v[i]); }
   void resetBand(int b) { set(b, loaded.v[at(b)]); }
   void press(int b, float v) { before = state(); from = b; fromVal = v; drag(b, v); }
@@ -56,14 +67,14 @@ struct EqUi {
   void interpolate() { // banks 2..7 become the steps from 1 to 8
     for (int b = 0; b < EQ_BANDS; b++) for (int k = 2; k < 8; k++) for (int p = 0; p < 2; p++) {
       auto where = [&](int bk) { return p ? EQ_PANAT(bk, b) : EQ_VOLAT(bk, b); };
-      float a = link.m->eq[where(1)], z = link.m->eq[where(8)];
-      if (stateOf(b) == EQ_ON) link.m->eq[where(k)] = a + (z - a) * (k - 1) / 7;
+      float a = plug().eq[where(1)], z = plug().eq[where(8)];
+      if (stateOf(b) == EQ_ON) plug().eq[where(k)] = a + (z - a) * (k - 1) / 7;
     }
     note = "Banks 2-7 interpolated from 1 to 8";
   }
   // Hold to listen; on release the current bank becomes the curve that flattens what was heard.
   void analyze(bool on) {
-    Live &m = *link.m;
+    Plugin &m = plug();
     if (on) { for (auto &e : m.energy) e = 0; m.frames = 0; m.analyze = true; note = "Analyzing..."; return; }
     if (!m.analyze) return;
     m.analyze = false;
@@ -75,10 +86,10 @@ struct EqUi {
     for (int b = 4; b < EQ_BANDS; b++) set(b, db[b] > top - 60 ? std::max(-12.f, std::min(12.f, sum / count - db[b])) : 0);
     pan = wasPan; note = "Analyzed. Mix below 0 turns cuts into boosts.";
   }
-  void flip() { slot[cur] = state(); cur ^= 1; link.setEq(slot[cur]); note = cur ? "Slot B" : "Slot A"; }
-  void copy() { slot[cur ^ 1] = state(); note = cur ? "Copied B to A" : "Copied A to B"; }
+  void flip() { ab[cur] = state(); cur ^= 1; link.setEq(slot, ab[cur]); note = cur ? "Slot B" : "Slot A"; }
+  void copy() { ab[cur ^ 1] = state(); note = cur ? "Copied B to A" : "Copied A to B"; }
   int find(const std::string &n) const { for (size_t i = 0; i < list.size(); i++) if (list[i].name == n) return i; return -1; }
-  void load(int n) { if (n < 0 || n >= (int)list.size()) return; preset = list[n].name; loaded = list[n].s; link.setEq(loaded); }
+  void load(int n) { if (n < 0 || n >= (int)list.size()) return; preset = list[n].name; loaded = list[n].s; link.setEq(slot, loaded); }
   bool save(const std::string &n) {
     EqState s = state(); bool ok = eqStore(n, &s);
     if (ok) { list = eqPresets(); preset = n; loaded = s; }
@@ -91,5 +102,5 @@ struct EqUi {
   }
   void import(const std::string &p) { int n = eqImport(p); list = eqPresets(); note = n < 0 ? "Not a valid preset file" : "Imported presets: " + std::to_string(n); }
   void export_(const std::string &p) { note = eqExport(p) ? "Presets exported" : "Export failed: save a preset first and check the folder"; }
-  std::string status() const { std::string s = toolStatus(link, true); return note.empty() ? s : note + "  |  " + s; }
+  std::string status() const { std::string s = toolStatus(link, slot, P_EQ); return note.empty() ? s : note + "  |  " + s; }
 };

@@ -61,10 +61,22 @@ int main(int argc, char **argv) {
   auto *status = new QLabel; auto *area = new Bands(ui);
   QSlider *knobs[EQ_KNOBS]; QLabel *vals[EQ_KNOBS];
   auto *byp = new QCheckBox("Bypass");
+  auto *pick = new QComboBox;
   auto refresh = [&] {
-    byp->setChecked(ui.link.m->eqBypass);
+    ui.follow(ui.slot);
+    Live &m = *ui.link.m;
+    QStringList names, shown;
+    int sel = -1;
+    for (int s : slotsOf(m, P_EQ)) { if (s == ui.slot) sel = names.size(); names << QString::fromStdString(nodeName(m, s + 1)); }
+    for (int i = 0; i < pick->count(); i++) shown << pick->itemText(i);
+    {
+      QSignalBlocker block(pick);
+      if (shown != names) { pick->clear(); pick->addItems(names); }
+      pick->setCurrentIndex(sel);
+    }
+    byp->setChecked(ui.plug().eqBypass);
     for (int i = 0; i < EQ_KNOBS; i++) {
-      float v = ui.link.m->eq[i];
+      float v = ui.plug().eq[i];
       QSignalBlocker block(knobs[i]);
       knobs[i]->setValue(std::lround((v - EQK[i].lo) / EQK[i].step));
       vals[i]->setText(QString::fromStdString(eqText(i, v)));
@@ -83,6 +95,11 @@ int main(int argc, char **argv) {
     QObject::connect(b, &QPushButton::clicked, [act, &refill, &refresh] { act(); refill(); refresh(); });
     return b;
   };
+  bar2->addWidget(pick);
+  QObject::connect(pick, QOverload<int>::of(&QComboBox::currentIndexChanged), [&](int n) {
+    auto all = slotsOf(*ui.link.m, P_EQ);
+    if (n >= 0 && n < (int)all.size() && ui.follow(all[n])) { refill(); refresh(); }
+  });
   bar->addWidget(pre); bar->addWidget(name);
   button(bar, "Save", [&] { ui.save(name->text().toStdString()); });
   button(bar, "Delete", [&] { ui.remove(name->text().toStdString()); });
@@ -91,7 +108,7 @@ int main(int argc, char **argv) {
   button(bar, "A/B", [&] { ui.flip(); });
   button(bar, "Copy to other", [&] { ui.copy(); });
   bar->addWidget(byp); bar->addStretch();
-  QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { ui.link.m->eqBypass = on; });
+  QObject::connect(byp, &QCheckBox::toggled, [&](bool on) { ui.plug().eqBypass = on; });
   auto *group = new QButtonGroup(&win);
   for (int k = 0; k < EQ_BANKS; k++) {
     auto *b = new QPushButton(BANKS[k]); b->setCheckable(true); b->setChecked(k == 1); group->addButton(b); bar2->addWidget(b);

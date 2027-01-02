@@ -9,19 +9,32 @@
 #define GEM_VERSION "dev"
 #endif
 
-struct Live {
-  std::atomic<unsigned> magic;
+// The patch: 16 plugin slots plus Input and Output. Nodes: 0 = Input, 1..16 = slots, 17 = Output.
+static constexpr int PLUGS = 16, SPARE = PLUGS; // SPARE: what a tool edits when the patch has none of its kind
+static constexpr int NODE_IN = 0, NODE_OUT = PLUGS + 1, NODES = PLUGS + 2;
+enum { P_NONE, P_REVERB, P_EQ };
+
+struct Plugin {
+  std::atomic<int> type, num; std::atomic<unsigned> gen; // gen changes when a slot is reused
+  std::atomic<bool> on;
+  std::atomic<float> x, y; // place in the Route window, 0..1
   // Reverb
   std::atomic<float> rv[NP]; std::atomic<bool> bypass, freeze, wetOn;
+  Scope scope;
   // EQ
   std::atomic<float> eq[EQ_N]; std::atomic<bool> eqBypass, analyze;
   std::atomic<float> energy[EQ_BANDS]; std::atomic<unsigned> frames; // analyser
-  // Gem DJ: only Gem DJ writes these
+};
+
+struct Live {
+  std::atomic<unsigned> magic;
+  Plugin plug[PLUGS + 1];
+  std::atomic<unsigned> route[NODES]; // bit s of route[d]: a wire from node s to node d
+  // Gem DJ
   std::atomic<bool> power, reverbOn, eqOn; std::atomic<unsigned> devSeq;
   char device[128], status[192];
-  Scope scope;
 };
-static constexpr unsigned LIVE_MAGIC = 0x47444a31; // "GDJ1"
+static constexpr unsigned LIVE_MAGIC = 0x47444a32; // "GDJ2"
 
 struct DjConfig { std::string device; bool power = true, reverbOn = true, eqOn = true; };
 inline std::string djPath() {
@@ -40,6 +53,8 @@ inline DjConfig djLoad() {
   return c;
 }
 
+#include "route.hpp"
+
 class Link {
   int fd = -1; bool mine = false;
   static struct flock lockOf(short type) { struct flock l{}; l.l_type = type; l.l_whence = SEEK_SET; l.l_len = 1; return l; }
@@ -57,10 +72,9 @@ public:
     m = static_cast<Live *>(p);
     if (m->magic != LIVE_MAGIC) { // first Gem app since boot: fill it from the saved settings
       m = new (p) Live();
-      Settings s = loadState(); EqState e = eqLoad(); DjConfig c = djLoad();
-      for (int i = 0; i < NP; i++) m->rv[i] = s.v[i];
-      for (int i = 0; i < EQ_N; i++) m->eq[i] = e.v[i];
-      m->wetOn = true; m->reverbOn = c.reverbOn; m->eqOn = c.eqOn;
+      DjConfig c = djLoad();
+      loadPatch(*m);
+      m->reverbOn = c.reverbOn; m->eqOn = c.eqOn;
       std::snprintf(m->device, sizeof m->device, "%s", c.device.c_str());
       std::snprintf(m->status, sizeof m->status, "Gem DJ is OFF");
       m->magic = LIVE_MAGIC;
@@ -74,13 +88,18 @@ public:
   void unhost() { struct flock l = lockOf(F_UNLCK); if (mine) fcntl(fd, F_OFD_SETLK, &l); mine = false; }
   bool hosting() const { return mine; }
   bool running() const { struct flock l = lockOf(F_RDLCK); return mine || (!fcntl(fd, F_OFD_GETLK, &l) && l.l_type != F_UNLCK); }
-  EqState eq() const { EqState s; for (int i = 0; i < EQ_N; i++) s.v[i] = m->eq[i]; return s; }
-  void setEq(const EqState &s) { for (int i = 0; i < EQ_N; i++) m->eq[i] = s.v[i]; }
+  EqState eq(int slot) const { EqState s; for (int i = 0; i < EQ_N; i++) s.v[i] = m->plug[slot].eq[i]; return s; }
+  void setEq(int slot, const EqState &s) { for (int i = 0; i < EQ_N; i++) m->plug[slot].eq[i] = s.v[i]; }
 };
 
-// What a tool tells the person about Gem DJ
-inline std::string toolStatus(const Link &l, bool isEq) {
+// What a tool tells the person about the plugin it is editing
+inline std::string toolStatus(const Link &l, int slot, int type) {
+  Live &m = *l.m;
+  const std::string kind = type == P_EQ ? "EQ" : "Reverb";
+  if (slot == SPARE) return "No " + kind + " in the patch. Add one with Route in Gem DJ.";
+  const std::string name = nodeName(m, slot + 1);
   if (!l.running()) return "Gem DJ is OFF. Changes are kept and apply when it is ON.";
-  if (!(isEq ? l.m->eqOn : l.m->reverbOn)) return std::string(isEq ? "EQ" : "Reverb") + " is switched off in Gem DJ. You can still edit it.";
-  return "Live: Gem DJ is running this " + std::string(isEq ? "EQ" : "reverb") + ".";
+  if (!(type == P_EQ ? m.eqOn : m.reverbOn) || !m.plug[slot].on) return name + " is switched off. You can still edit it.";
+  if (!reaches(m, NODE_IN, slot + 1) || !reaches(m, slot + 1, NODE_OUT)) return name + " is not routed from Input to Output.";
+  return "Live: Gem DJ is running " + name + ".";
 }

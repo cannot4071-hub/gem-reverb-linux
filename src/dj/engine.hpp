@@ -1,6 +1,6 @@
-// The one audio engine, run by Gem DJ: loopback capture -> reverb -> EQ -> your output.
+// The one audio engine, run by Gem DJ: loopback capture -> the patch -> your output.
 #pragma once
-#include "../link.hpp"
+#include "graph.hpp"
 
 // Temporary ALSA route: while it exists, "default" playback goes into the loopback.
 // ALSA reads ~/.config/alsa/asoundrc after ~/.asoundrc, so it wins without touching that file.
@@ -79,8 +79,9 @@ class Audio {
 #endif
     sched_param sp{}; sp.sched_priority = 10;
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); // best effort
-    Reverb rv; float buf[512], v[NP], ev[EQ_N]; int32_t raw[512];
-    std::unique_ptr<Eq> eq(new Eq); eq_reset(eq.get());
+    float buf[512]; int32_t raw[512];
+    std::unique_ptr<Patch> patch(new Patch);
+    patch->prepare(m); // allocate before the audio starts
     prime();
     snd_pcm_start(in);
     while (run) {
@@ -90,19 +91,7 @@ class Audio {
       // The two devices run on different clocks: if input piles up, skip one block.
       if (snd_pcm_avail_update(in) > 2048) continue;
       for (snd_pcm_sframes_t i = 0; i < 2 * n; i++) buf[i] = raw[i] / 2147483648.f;
-      for (int i = 0; i < NP; i++) v[i] = m.rv[i];
-      if (!m.wetOn) v[WET] = -60;
-      // Reverb switched off = the engine's bypass, which fades without clicks
-      const bool rvOn = m.reverbOn;
-      rv.process(buf, n, v, !rvOn || m.bypass, rvOn && m.freeze, &m.scope);
-      if (m.analyze) {
-        float e[EQ_BANDS] = {};
-        eq_analyze(eq.get(), buf, n, e);
-        for (int i = 0; i < EQ_BANDS; i++) m.energy[i] = m.energy[i] + e[i];
-        m.frames += n;
-      }
-      for (int i = 0; i < EQ_N; i++) ev[i] = m.eq[i];
-      eq_process(eq.get(), buf, n, ev, m.eqOn && !m.eqBypass);
+      patch->process(buf, n, m);
       for (snd_pcm_sframes_t done = 0; done < n && run;) {
         snd_pcm_sframes_t w = snd_pcm_writei(out, buf + 2 * done, n - done);
         if (w >= 0) { done += w; continue; }

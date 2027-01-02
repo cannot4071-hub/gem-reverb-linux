@@ -16,7 +16,17 @@ Real-time audio tools for system sound (ALSA). Each one comes as a GTK, Qt and t
 Every tool needs at least one `gem-dj-linux-*` package of the same version. The tools never run audio
 themselves: Gem DJ does, and it decides whether reverb and EQ are in the chain. Their settings can be
 edited at any time, also when they or Gem DJ are off. Keep Gem DJ open while you listen.
-The chain is reverb, then EQ. Terminal apps need at least 80x22.
+Terminal apps need at least 80x22.
+
+## Route
+**Route** in Gem DJ (TUI: `o`) is a patch bay like FL Studio's Patcher. Add as many Reverbs and EQs as you
+like (16 in all) and wire Input, through them, to Output. Wires can split and merge; loops are refused.
+- A plugin that is off passes its input straight on.
+- If no wire leads from Input to Output, you hear nothing. Plugins keep running, so tails ring out.
+- A new plugin has no wires. Removing one removes its wires.
+- In Reverb and EQ, choose which one you are editing from the list (TUI: `t`).
+
+The first run wires Input, Reverb, EQ, Output. The patch is saved in `~/.config/gem-dj-linux/patch.txt`.
 
 ## Gem Reverb
 `w` or a click on the **WET** button switches the wet signal on and off.

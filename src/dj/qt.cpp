@@ -1,5 +1,6 @@
 #include "../style/qtkit.hpp"
 #include "dj.hpp"
+#include "route_qt.hpp"
 
 int main(int argc, char **argv) {
   gemEnv();
@@ -16,7 +17,10 @@ int main(int argc, char **argv) {
   auto *row = new QHBoxLayout, *out = new QHBoxLayout;
   row->addWidget(rev); row->addWidget(eq);
   out->addWidget(new QLabel("Output")); out->addWidget(dev, 1); out->addWidget(scan);
-  root->addWidget(power); root->addLayout(row); root->addLayout(out); root->addWidget(status); root->addStretch();
+  RouteWindow routeWin(m);
+  auto *route = new QPushButton("Route");
+  QObject::connect(route, &QPushButton::clicked, [&] { routeWin.show(); routeWin.raise(); });
+  root->addWidget(power); root->addLayout(row); root->addWidget(route); root->addLayout(out); root->addWidget(status); root->addStretch();
   auto fill = [&] {
     QSignalBlocker block(dev);
     dev->clear();

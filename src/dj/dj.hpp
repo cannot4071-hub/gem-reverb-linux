@@ -16,8 +16,7 @@ struct Dj {
     DjConfig c{device(), link.m->power, link.m->reverbOn, link.m->eqOn};
     std::ostringstream o; o << "device=" << c.device << "\npower=" << c.power << "\nreverb=" << c.reverbOn << "\neq=" << c.eqOn << '\n';
     eqWriteFile(djPath(), o.str());
-    Settings s = loadState(); for (int i = 0; i < NP; i++) s.v[i] = link.m->rv[i]; saveState(s);
-    std::string name; eqLoad(&name); eqSave(link.eq(), name);
+    savePatch(*link.m);
     if (link.hosting()) { engine.stop(); link.unhost(); say("Gem DJ is OFF"); }
   }
   std::string device() const { return std::string(link.m->device); }
