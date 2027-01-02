@@ -36,6 +36,14 @@ Type a name and press Save. Yours are kept in `~/.config/gem-reverb-linux/preset
 **Export** writes all of yours to a `.json` file; **Import** adds them back, replacing same names.
 Double-click a slider to return it to the loaded preset's value.
 
+## Remembered settings and A/B
+Output, preset, sliders and the oscilloscope window are saved on exit to
+`~/.config/gem-reverb-linux/settings.txt`. **A/B** flips between two sets of settings and
+**Copy to other** makes them equal (TUI: `a` and `c`).
+
+Both features exist in C and C++. `IMPL=c sh build.sh` builds the C ones (default: C for settings, C++ for A/B).
+`sh tests/impl.sh` tests both and prints their latency.
+
 ## Version numbers
 Versions have four parts, `w.x.y.z`:
 

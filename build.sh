@@ -5,7 +5,14 @@ VER=$(cat VERSION)
 ARCH=$(dpkg --print-architecture)
 FLAGS="-std=c++17 -O3 -ffast-math -flto -fPIC -pthread -Wall"
 rm -rf build dist; mkdir -p dist build
-gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall -c src/tail.c -o build/tail.o
+
+# Default: settings in C, A/B in C++. IMPL=c|cpp forces both; SETTINGS= and AB= pick one.
+SETTINGS=${SETTINGS:-${IMPL:-c}} AB=${AB:-${IMPL:-cpp}}
+for part in settings.$SETTINGS ab.$AB; do
+  case $part in *.c) cc="gcc -std=gnu11" ;; *) cc="g++ -std=c++17" ;; esac
+  $cc -O3 -ffast-math -flto -fPIC -Wall -c src/$part -o build/${part%.*}.o
+done
+gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall $(pkg-config --cflags cairo) -c src/draw.c -o build/draw.o
 
 for ui in gtk qt tui; do
   bin=gem-reverb-linux-$ui term=false title="Gem Reverb Linux"
@@ -17,7 +24,8 @@ for ui in gtk qt tui; do
   name=gem-reverb-linux-$ui
   root=build/$ui
   mkdir -p $root/DEBIAN $root/usr/bin $root/usr/share/applications $root/usr/lib/modules-load.d $root/usr/lib/modprobe.d build/deps-$ui/debian
-  g++ $FLAGS src/$ui.cpp build/tail.o -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
+  extra=; [ $ui = gtk ] && extra=build/draw.o
+  g++ $FLAGS src/$ui.cpp $extra build/settings.o build/ab.o -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
   if [ $ui = tui ]; then # same program; it picks the mode from the name it is run as
     ln -s gem-reverb $root/usr/bin/gem-osc
     ln -s gem-reverb $root/usr/bin/gem-oscillator
