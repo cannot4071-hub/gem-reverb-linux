@@ -1,5 +1,9 @@
 name: Build deb packages
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -9,6 +13,11 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libasound2-dev libgtk-3-dev qtbase5-dev libncurses-dev xvfb xauth imagemagick
       - run: sh build.sh
       - run: sh tests/run.sh
+      - name: Check that the tag matches VERSION
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          [ "$tag" = "$(cat VERSION)" ] || echo "::warning::Tag $GITHUB_REF_NAME does not match VERSION $(cat VERSION)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -29,3 +38,50 @@ jobs:
           name: gem-reverb-linux-tui
           path: dist/*-tui.deb
           if-no-files-found: error
+
+  release: # only for tags, and only after the build and tests above have passed
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gem-reverb-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the release with SHA-256 sums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p unpacked
+          for deb in dist/*.deb; do
+            name=$(basename "$deb" .deb)
+            dpkg-deb -x "$deb" "unpacked/${name##*-}"
+          done
+          {
+            echo '## SHA-256'
+            echo
+            echo 'Packages:'
+            echo '```'
+            (cd dist && sha256sum *.deb)
+            echo '```'
+            echo 'Programs inside the packages:'
+            echo '```'
+            (cd unpacked && find . -path '*/usr/bin/*' -type f | sort | xargs sha256sum)
+            echo '```'
+          } > sums.md
+          (cd dist && sha256sum *.deb) > SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # the release already exists: keep its text and replace any older sums
+            gh release view "$TAG" --json body -q .body | tr -d '\r' | sed '/^## SHA-256$/,$d' > notes.md
+            cat sums.md >> notes.md
+            gh release upload "$TAG" dist/*.deb SHA256SUMS --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/*.deb SHA256SUMS --verify-tag --title "$TAG" --notes-file sums.md
+          fi
