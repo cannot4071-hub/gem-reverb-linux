@@ -15,7 +15,9 @@ The other keys are listed at the bottom of the screen. Colours are off if `NO_CO
 DRY, WET and MIX, and the visible traces share the whole screen. If the GTK, Qt or TUI app
 is already running the audio, it draws that app's signal; otherwise it runs the audio itself
 with the Default preset. Close it before opening another build, as only one can use the audio.
-The traces use braille characters on UTF-8 terminals.
+The traces use braille characters on UTF-8 terminals, and block characters on the bare Linux
+console, whose usual fonts have no braille. `GEM_BRAILLE=0` or `1` overrides this (for example
+`0` inside tmux on the console).
 
 ### Sound routing
 ALSA only. While the app is running, new playback on the ALSA `default` device goes through the

@@ -13,6 +13,8 @@ for part in settings.$SETTINGS ab.$AB; do
   $cc -O3 -ffast-math -flto -fPIC -Wall -c src/$part -o build/${part%.*}.o
 done
 gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall $(pkg-config --cflags cairo) -c src/draw.c -o build/draw.o
+gcc -std=gnu11 -O3 -ffast-math -flto -fPIC -Wall -DDRAW_NO_CAIRO -c src/draw.c -o build/pixels.o
+for a in braille_sse2 braille_avx2 blend_sse2 blend_avx2; do gcc -c src/$a.S -o build/$a.o; done
 
 for ui in gtk qt tui; do
   bin=gem-reverb-linux-$ui term=false title="Gem Reverb Linux"
@@ -24,7 +26,12 @@ for ui in gtk qt tui; do
   name=gem-reverb-linux-$ui
   root=build/$ui
   mkdir -p $root/DEBIAN $root/usr/bin $root/usr/share/applications $root/usr/lib/modules-load.d $root/usr/lib/modprobe.d build/deps-$ui/debian
-  extra=; [ $ui = gtk ] && extra=build/draw.o
+  blend="build/blend_sse2.o build/blend_avx2.o"
+  case $ui in
+    gtk) extra="build/draw.o $blend" ;;
+    qt) extra="build/pixels.o $blend" ;;
+    tui) extra="build/braille_sse2.o build/braille_avx2.o" ;;
+  esac
   g++ $FLAGS src/$ui.cpp $extra build/settings.o build/ab.o -o $root/usr/bin/$bin $(pkg-config --cflags --libs $mod alsa) -s
   if [ $ui = tui ]; then # same program; it picks the mode from the name it is run as
     ln -s gem-reverb $root/usr/bin/gem-osc
