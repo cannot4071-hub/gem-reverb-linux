@@ -30,7 +30,7 @@ struct RouteCanvas : QWidget {
     for (int n = 0; n < NODES; n++) {
       if (!nodeAlive(m, n)) continue;
       const bool plugin = RouteView::isPlugin(n);
-      const bool on = !plugin || (m.plug[n - 1].on && (m.plug[n - 1].type == P_EQ ? m.eqOn : m.reverbOn));
+      const bool on = !plugin || (m.plug[n - 1].on && rackOn(m, m.plug[n - 1].type));
       double x, y; view.origin(n, x, y);
       QStyleOptionButton o;
       o.initFrom(this);
@@ -77,6 +77,7 @@ struct RouteWindow : QWidget {
     };
     button("Add Reverb", [](RouteView &v, int w, int h) { v.add(P_REVERB, w, h); });
     button("Add EQ", [](RouteView &v, int w, int h) { v.add(P_EQ, w, h); });
+    button("Add Chorus", [](RouteView &v, int w, int h) { v.add(P_CHORUS, w, h); });
     bar->addStretch();
     button("Go to Input", [](RouteView &v, int w, int h) { v.center(NODE_IN, w, h); });
     button("Go to Output", [](RouteView &v, int w, int h) { v.center(NODE_OUT, w, h); });

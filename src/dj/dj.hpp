@@ -9,12 +9,12 @@ struct Dj {
   unsigned seen = link.m->devSeq;
   Dj() {
     DjConfig c = djLoad();
-    if (!link.running()) { link.m->reverbOn = c.reverbOn; link.m->eqOn = c.eqOn; link.m->power = c.power; }
+    if (!link.running()) { link.m->reverbOn = c.reverbOn; link.m->eqOn = c.eqOn; link.m->chorusOn = c.chorusOn; link.m->power = c.power; }
     tick();
   }
   ~Dj() { // remember everything, including what the tools changed
-    DjConfig c{device(), link.m->power, link.m->reverbOn, link.m->eqOn};
-    std::ostringstream o; o << "device=" << c.device << "\npower=" << c.power << "\nreverb=" << c.reverbOn << "\neq=" << c.eqOn << '\n';
+    DjConfig c{device(), link.m->power, link.m->reverbOn, link.m->eqOn, link.m->chorusOn};
+    std::ostringstream o; o << "device=" << c.device << "\npower=" << c.power << "\nreverb=" << c.reverbOn << "\neq=" << c.eqOn << "\nchorus=" << c.chorusOn << '\n';
     eqWriteFile(djPath(), o.str());
     savePatch(*link.m);
     if (link.hosting()) { engine.stop(); link.unhost(); say("Gem DJ is OFF"); }

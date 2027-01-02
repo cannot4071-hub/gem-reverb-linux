@@ -53,7 +53,7 @@ struct RouteGtk {
     for (int n = 0; n < NODES; n++) {
       if (!nodeAlive(m, n)) continue;
       const bool plugin = RouteView::isPlugin(n);
-      const bool on = !plugin || (m.plug[n - 1].on && (m.plug[n - 1].type == P_EQ ? m.eqOn : m.reverbOn));
+      const bool on = !plugin || (m.plug[n - 1].on && rackOn(m, m.plug[n - 1].type));
       double x, y; view.origin(n, x, y);
       gtk_style_context_save(box);
       gtk_style_context_set_state(box, on ? GTK_STATE_FLAG_NORMAL : GTK_STATE_FLAG_INSENSITIVE);
@@ -97,12 +97,12 @@ inline void openRoute(Live &m) {
     GtkWidget *b = gtk_button_new_with_label(label);
     g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
       const int id = GPOINTER_TO_INT(p);
-      if (id < 2) ui.view.add(id ? P_EQ : P_REVERB, ui.width(), ui.height());
+      if (id < 2 || id == 4) ui.view.add(id == 4 ? P_CHORUS : id ? P_EQ : P_REVERB, ui.width(), ui.height());
       else ui.view.center(id == 2 ? NODE_IN : NODE_OUT, ui.width(), ui.height());
       gtk_widget_queue_draw(ui.area); }), GINT_TO_POINTER(id));
     (end ? gtk_box_pack_end : gtk_box_pack_start)(GTK_BOX(bar), b, FALSE, FALSE, 0);
   };
-  button("Add Reverb", 0, false); button("Add EQ", 1, false);
+  button("Add Reverb", 0, false); button("Add EQ", 1, false); button("Add Chorus", 4, false);
   button("Go to Output", 3, true); button("Go to Input", 2, true);
   gtk_widget_set_size_request(ui.area, 640, 320);
   gtk_widget_add_events(ui.area, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON_MOTION_MASK | GDK_SCROLL_MASK);

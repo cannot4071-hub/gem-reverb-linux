@@ -1,9 +1,10 @@
 // Runs the patch. Every plugin in it is processed, wired or not, so tails ring out naturally.
 #pragma once
 #include "../link.hpp"
+#include "../chorus/dsp.h"
 
 class Patch {
-  struct Node { std::unique_ptr<Reverb> rv; std::unique_ptr<Eq> eq; unsigned gen = 0; int kind = P_NONE; unsigned quiet = 0; };
+  struct Node { std::unique_ptr<Reverb> rv; std::unique_ptr<Eq> eq; std::unique_ptr<Chorus> ch; unsigned gen = 0; int kind = P_NONE; unsigned quiet = 0; };
   static constexpr unsigned SLEEP = 96000; // 2 s of silence in and out: nothing left to ring
   static constexpr float RAMP = 1.f / 480; // wires fade over 10 ms, so rewiring does not click
   Node node[PLUGS];
@@ -39,6 +40,11 @@ class Patch {
       audible = !bypass && !freeze && v[WET] > -59.9f;
       if (silent && audible && x.quiet >= SLEEP) return;
       x.rv->process(io, n, v, bypass, freeze, &p.scope); // off = the engine's click-free bypass
+    } else if (x.kind == P_CHORUS) {
+      if (silent && x.quiet >= SLEEP) return;
+      float v[CH_N];
+      for (int k = 0; k < CH_N; k++) v[k] = p.ch[k];
+      x.ch->process(io, n, v, m.chorusOn && p.on);
     } else {
       if (p.analyze) {
         float e[EQ_BANDS] = {};
@@ -65,6 +71,7 @@ public:
         x = Node();
         x.kind = type; x.gen = gen;
         if (type == P_REVERB) x.rv.reset(new Reverb);
+        else if (type == P_CHORUS) x.ch.reset(new Chorus);
         else { x.eq.reset(new Eq); eq_reset(x.eq.get()); }
         for (int s = 0; s < NODES; s++) gain[i + 1][s] = gain[s][i + 1] = 0;
       } else if (type == P_NONE && x.kind != P_NONE && !feeding(i + 1)) { // removed, and faded out

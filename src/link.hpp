@@ -5,6 +5,7 @@
 #include <sys/file.h>
 #include "state.hpp"
 #include "eq/eq.hpp"
+#include "chorus/params.h"
 #ifndef GEM_VERSION
 #define GEM_VERSION "dev"
 #endif
@@ -12,7 +13,7 @@
 // The patch: 16 plugin slots plus Input and Output. Nodes: 0 = Input, 1..16 = slots, 17 = Output.
 static constexpr int PLUGS = 16, SPARE = PLUGS; // SPARE: what a tool edits when the patch has none of its kind
 static constexpr int NODE_IN = 0, NODE_OUT = PLUGS + 1, NODES = PLUGS + 2;
-enum { P_NONE, P_REVERB, P_EQ };
+enum { P_NONE, P_REVERB, P_EQ, P_CHORUS };
 
 struct Plugin {
   std::atomic<int> type, num; std::atomic<unsigned> gen; // gen changes when a slot is reused
@@ -24,6 +25,8 @@ struct Plugin {
   // EQ
   std::atomic<float> eq[EQ_N]; std::atomic<bool> eqBypass, analyze;
   std::atomic<float> energy[EQ_BANDS]; std::atomic<unsigned> frames; // analyser
+  // Gem 60 Chorus
+  std::atomic<float> ch[CH_N];
 };
 
 struct Live {
@@ -31,12 +34,12 @@ struct Live {
   Plugin plug[PLUGS + 1];
   std::atomic<unsigned> route[NODES]; // bit s of route[d]: a wire from node s to node d
   // Gem DJ
-  std::atomic<bool> power, reverbOn, eqOn; std::atomic<unsigned> devSeq;
+  std::atomic<bool> power, reverbOn, eqOn, chorusOn; std::atomic<unsigned> devSeq;
   char device[128], status[192];
 };
-static constexpr unsigned LIVE_MAGIC = 0x47444a32; // "GDJ2"
+static constexpr unsigned LIVE_MAGIC = 0x47444a33; // "GDJ3"
 
-struct DjConfig { std::string device; bool power = true, reverbOn = true, eqOn = true; };
+struct DjConfig { std::string device; bool power = true, reverbOn = true, eqOn = true, chorusOn = true; };
 inline std::string djPath() {
   std::string d = presetDir(); d.resize(d.rfind('/'));
   d += "/gem-dj-linux"; mkdir(d.c_str(), 0700); return d + "/settings.txt";
@@ -49,6 +52,7 @@ inline DjConfig djLoad() {
     std::string k = line.substr(0, eq), v = line.substr(eq + 1);
     if (k == "device") c.device = v; else if (k == "power") c.power = v == "1";
     else if (k == "reverb") c.reverbOn = v == "1"; else if (k == "eq") c.eqOn = v == "1";
+    else if (k == "chorus") c.chorusOn = v == "1";
   }
   return c;
 }
@@ -74,7 +78,7 @@ public:
       m = new (p) Live();
       DjConfig c = djLoad();
       loadPatch(*m);
-      m->reverbOn = c.reverbOn; m->eqOn = c.eqOn;
+      m->reverbOn = c.reverbOn; m->eqOn = c.eqOn; m->chorusOn = c.chorusOn;
       std::snprintf(m->device, sizeof m->device, "%s", c.device.c_str());
       std::snprintf(m->status, sizeof m->status, "Gem DJ is OFF");
       m->magic = LIVE_MAGIC;
@@ -92,14 +96,16 @@ public:
   void setEq(int slot, const EqState &s) { for (int i = 0; i < EQ_N; i++) m->plug[slot].eq[i] = s.v[i]; }
 };
 
+// Gem DJ's own switch for one kind of plugin
+inline bool rackOn(const Live &m, int type) { return type == P_EQ ? m.eqOn : type == P_CHORUS ? m.chorusOn : m.reverbOn; }
 // What a tool tells the person about the plugin it is editing
 inline std::string toolStatus(const Link &l, int slot, int type) {
   Live &m = *l.m;
-  const std::string kind = type == P_EQ ? "EQ" : "Reverb";
+  const std::string kind = type == P_EQ ? "EQ" : type == P_CHORUS ? "Chorus" : "Reverb";
   if (slot == SPARE) return "No " + kind + " in the patch. Add one with Route in Gem DJ.";
   const std::string name = nodeName(m, slot + 1);
   if (!l.running()) return "Gem DJ is OFF. Changes are kept and apply when it is ON.";
-  if (!(type == P_EQ ? m.eqOn : m.reverbOn) || !m.plug[slot].on) return name + " is switched off. You can still edit it.";
+  if (!rackOn(m, type) || !m.plug[slot].on) return name + " is switched off. You can still edit it.";
   if (!reaches(m, NODE_IN, slot + 1) || !reaches(m, slot + 1, NODE_OUT)) return name + " is not routed from Input to Output.";
   return "Live: Gem DJ is running " + name + ".";
 }

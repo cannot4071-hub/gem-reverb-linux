@@ -20,11 +20,11 @@ inline void routeScreen(Dj &dj) {
       if (wired(m, from, sel)) { disconnect(m, from, sel); note = "Wire removed"; }
       else note = connect(m, from, sel) ? "Wired" : "That wire is not possible (it would make a loop or go backwards)";
     }
-    if (key == 'r' || key == 'e') note = addPlugin(m, key == 'e' ? P_EQ : P_REVERB) < 0 ? "All 16 slots are used" : "Added. It has no wires yet";
+    if (key == 'r' || key == 'e' || key == 'c') note = addPlugin(m, key == 'e' ? P_EQ : key == 'c' ? P_CHORUS : P_REVERB) < 0 ? "All 16 slots are used" : "Added. It has no wires yet";
     if (key == 'x' && plugin) { removePlugin(m, sel - 1); from = -1; note = "Removed"; }
     if (key == 'n' && plugin) m.plug[sel - 1].on = !m.plug[sel - 1].on;
     if (key == 'u') { unplug(m, sel); note = "Unwired"; }
-    if (key == 'r' || key == 'e' || key == 'x') { key = ERR; continue; } // rebuild the list first
+    if (key == 'r' || key == 'e' || key == 'c' || key == 'x') { key = ERR; continue; } // rebuild the list first
     dj.tick();
     erase();
     titleBar("Gem DJ Linux - Route");
@@ -41,7 +41,7 @@ inline void routeScreen(Dj &dj) {
       attroff(A_REVERSE);
     }
     mvaddnstr(LINES - 3, 1, note.c_str(), COLS - 2);
-    helpBar("Space from   Enter wire/unwire   u unwire all   n on/off   q back", "r add Reverb   e add EQ   x remove");
+    helpBar("Space from   Enter wire/unwire   u unwire all   n on/off   q back", "r add Reverb   e add EQ   c add Chorus   x remove");
     timeout(200);
     key = getch();
   }

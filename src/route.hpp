@@ -6,7 +6,7 @@ inline std::string nodeName(const Live &m, int n) {
   if (n == NODE_IN) return "Input";
   if (n == NODE_OUT) return "Output";
   const Plugin &p = m.plug[n - 1];
-  return std::string(p.type == P_EQ ? "EQ " : "Reverb ") + std::to_string(p.num.load());
+  return std::string(p.type == P_EQ ? "EQ " : p.type == P_CHORUS ? "Chorus " : "Reverb ") + std::to_string(p.num.load());
 }
 // true if signal from node `from` can arrive at node `to`
 inline bool reaches(const Live &m, int from, int to) {
@@ -30,6 +30,7 @@ inline void pluginDefaults(Plugin &p) {
   for (int i = 0; i < NP; i++) p.rv[i] = FACTORY[0].v[i];
   const EqState flat = eqFlat();
   for (int i = 0; i < EQ_N; i++) p.eq[i] = flat.v[i];
+  for (int i = 0; i < CH_N; i++) p.ch[i] = CHP[i].def;
   p.on = true; p.wetOn = true; p.bypass = p.freeze = p.eqBypass = p.analyze = false;
 }
 inline std::vector<int> slotsOf(const Live &m, int type) { // in the order of their numbers
@@ -74,6 +75,7 @@ inline void savePatch(const Live &m) {
     if (p.type == P_NONE) continue;
     o << "plugin " << i << ' ' << p.type << ' ' << p.num << ' ' << p.on << ' ' << p.x << ' ' << p.y;
     if (p.type == P_REVERB) for (auto &v : p.rv) o << ' ' << v;
+    else if (p.type == P_CHORUS) for (auto &v : p.ch) o << ' ' << v;
     else for (auto &v : p.eq) o << ' ' << v;
     o << '\n';
   }
@@ -91,10 +93,12 @@ inline void loadPatch(Live &m) {
     std::string key; in >> key;
     if (key == "plugin") {
       int i, type, num; bool on; float x, y, v;
-      if (!(in >> i >> type >> num >> on >> x >> y) || i < 0 || i >= PLUGS || (type != P_REVERB && type != P_EQ)) continue;
+      if (!(in >> i >> type >> num >> on >> x >> y) || i < 0 || i >= PLUGS || (type != P_REVERB && type != P_EQ && type != P_CHORUS)) continue;
       Plugin &p = m.plug[i];
       pluginDefaults(p);
-      for (int k = 0; k < (type == P_REVERB ? NP : EQ_N) && in >> v; k++) (type == P_REVERB ? p.rv[k] : p.eq[k]) = v;
+      std::atomic<float> *to = type == P_REVERB ? p.rv : type == P_EQ ? p.eq : p.ch;
+      const int count = type == P_REVERB ? NP : type == P_EQ ? EQ_N : CH_N;
+      for (int k = 0; k < count && in >> v; k++) to[k] = type == P_CHORUS ? chorusSnap(k, v) : v;
       p.type = type; p.num = num; p.on = on; p.x = x; p.y = y;
     } else if (key == "route") {
       int d; unsigned mask;

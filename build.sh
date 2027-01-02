@@ -28,8 +28,8 @@ for ui in gtk qt tui; do
     qt) mod=Qt5Widgets ;;
     tui) mod=ncursesw ;;
   esac
-  for app in dj reverb eq; do
-    case $app in dj) Title="Gem DJ Linux" ;; reverb) Title="Gem Reverb Linux" ;; eq) Title="Gem EQ Linux" ;; esac
+  for app in dj reverb eq chorus; do
+    case $app in dj) Title="Gem DJ Linux" ;; reverb) Title="Gem Reverb Linux" ;; eq) Title="Gem EQ Linux" ;; chorus) Title="Gem 60 Chorus DJ-Linux" ;; esac
     name=gem-$app-linux-$ui bin=gem-$app-linux-$ui term=false title=$Title
     if [ $ui = tui ]; then bin=gem-$app term=true title="$Title (TUI)"; fi
     src=src/$app/$ui.cpp extra=
